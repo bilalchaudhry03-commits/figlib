@@ -9,14 +9,16 @@ with a project's own `lib/`; modules carry no date prefix because they are impor
 | module | what it does |
 |---|---|
 | `figcheck` | matplotlib layout linter, in-process on the live `Figure` |
-| `check_layout` | the same checks for HTML+SVG, in headless Chromium |
+| `check_layout` | the same checks for HTML+SVG, in headless Chromium; plus COUNT (`data-expected-count`) and LEADER (`data-leader`) |
 | `export_svg` | HTML → standalone SVG for PowerPoint/Illustrator |
+| `export_png` | HTML → PNG at 3x, in Carlito, for where SVG won't do |
+| `jslib` | copies `js/figlib_scatter.js` (counted placement) and `js/figlib_cell.js` (grey organelles) next to a figure |
 | `palette` | colour registry (series / roles / named entities) + colour-blindness validator; stdlib only |
 | `fonts` | vendored Carlito (Calibri's metrics): matplotlib registration, browser injection |
 | `inputs` | `require(path, why=…)`: declare a script's data inputs |
-| `deck` | .pptx building blocks: `Theme`, SVG figures with PNG fallback, equations, movies, `animate`, `require_clean` |
+| `deck` | .pptx building blocks: `Theme`, SVG figures with PNG fallback, equations, movies, `animate`, `text`/`tag`/`credit` (`*italic*` runs), `veil`, `require_clean`; `python -m figlib.deck diff` for hand edits |
 | `outline` | Markdown outline → .pptx through `deck`; the format is its docstring; `--handout` flattens `animation:` slides to the manifest's `final` frame; `starter/` is the package-data talk `--starter` copies |
-| `render` | .pptx → PDF (PowerPoint if installed, else headless LibreOffice) → slide PNGs + contact sheet via pypdfium2, with a font check |
+| `render` | .pptx → PDF (PowerPoint if installed, else headless LibreOffice) → slide PNGs + contact sheet via pypdfium2, with a font check; `--slides` renders a copy with the rest removed |
 | `layers` | HTML figure → per-click SVG layers (`build`) or moving layers + manifest (`anim`) for an outline |
 | `silhouette` | structure (file or UniProt ID via AlphaFold DB) → flat outlines at a shared Å scale; same label = one shape, `ring` view, `keep_holes`, `--js` for HTML figures |
 | `anim`, `scene`, `clip` | movies and explainer videos; `clip` renders Manim in Apptainer (`FIGLIB_MANIM_SIF`) |
@@ -84,6 +86,16 @@ the README and skills (the outline format lives only in `outline.py`).
   unimportable on Windows), else headless Chromium, a browser per call so later `sync_playwright()`
   users in the process still work.
 - LibreOffice/PDF renders show every layer at once and movies as posters: check motion in PowerPoint.
+- `animate` with no clicks and no `auto` writes no `p:timing` at all: an empty main sequence is not a
+  valid timing tree.
+- `diff` compares an SVG picture by its SVG alone: a PowerPoint save was seen (2026-11-30) to drop every
+  PNG fallback (`<a:blip>` with no `r:embed`), and relationship ids are renumbered on save, so neither
+  the PNG nor rId order can be part of a picture's identity. Equation SVGs are byte-stable
+  (`svg.hashsalt`, no Date) so a rebuild with a cold cache doesn't read as 40 replaced pictures.
+- `layers.anim` draws each layer at the page's click-0 state (after `ANIM_STATE(0)` if defined), its
+  `transform` kept, and previews from `states(spec)`. It used to strip `transform` and preview with
+  `ANIM_STATE` after the export loop had hidden every layer but the last, so a layer the figure's
+  `ANIM_STATE` didn't explicitly re-show vanished from previews.
 
 **Structures**
 - `silhouette` filters pLDDT only for predicted models (no resolution, no experimental method):

@@ -3,6 +3,11 @@
 Each talk keeps its own content and a short build script; this holds the reusable parts.
 Slides are title + main content only: there is no subtitle or caption parameter, and
 `require_clean(prs)` fails the build on non-footer text that is grey or under 18 pt.
+
+Slide text (titles, bullets, `text`, `tag`, `credit`) takes `*...*` for an italic run, e.g. species
+names: "Import in *X. laevis* eggs". `\\*` is a literal asterisk; an unclosed `*` raises.
+
+    python -m figlib.deck diff built.pptx edited.pptx    # what was changed by hand in PowerPoint
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 SLIDE_W, SLIDE_H = Emu(12192000), Emu(6858000)
 FALLBACK_PX_WIDTH = 2400
 
+TITLE_NAME = "figlib-title"     # the content/title slide's title box, so `diff` and builders can find it
 FOOTER_NAME = "figlib-footer"   # the one shape lint_deck lets be small and grey; matched by
                                 # name, not position, so a caption can't pass by sitting low
 MIN_BODY_PT = 18                # slide text floor; figures have their own (9pt) via figcheck
@@ -94,8 +100,40 @@ def _rect(slide, x, y, w, h, color):
     return shp
 
 
+def runs(text: str) -> list[tuple[str, bool]]:
+    """Split `*...*` markup into [(text, italic)]. `\\*` is a literal asterisk. An unclosed `*`
+    raises, so a stray one can't italicise the rest of a line silently."""
+    if "**" in text.replace("\\*", ""):
+        raise ValueError(f"** in {text!r}: bold runs aren't supported (titles are bold already); "
+                         "*...* is italic, \\* a literal asterisk")
+    out, buf, ital, i = [], [], False, 0
+    while i < len(text):
+        if text.startswith("\\*", i):
+            buf.append("*")
+            i += 2
+            continue
+        if text[i] == "*":
+            if buf:
+                out.append(("".join(buf), ital))
+                buf = []
+            ital = not ital
+        else:
+            buf.append(text[i])
+        i += 1
+    if ital:
+        raise ValueError(f"unclosed * in {text!r} (write \\* for a literal asterisk)")
+    if buf:
+        out.append(("".join(buf), ital))
+    return out
+
+
+def plain(text: str) -> str:
+    """`text` with its `*...*` markup removed."""
+    return "".join(t for t, _ in runs(text))
+
+
 def _text(slide, box, text, *, pt, color, bold=False, font="Calibri",
-          align=PP_ALIGN.LEFT, anchor=MSO_ANCHOR.TOP, name=None):
+          align=PP_ALIGN.LEFT, anchor=MSO_ANCHOR.TOP, name=None, markup=False):
     tb = slide.shapes.add_textbox(*box)
     if name:
         tb.name = name
@@ -107,10 +145,13 @@ def _text(slide, box, text, *, pt, color, bold=False, font="Calibri",
     for i, line in enumerate(lines):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
         p.alignment = align
-        r = p.add_run()
-        r.text = line
-        r.font.size, r.font.bold, r.font.name = Pt(pt), bold, font
-        r.font.color.rgb = _rgb(color)
+        for seg, ital in (runs(line) if markup else [(line, False)]) or [("", False)]:
+            r = p.add_run()
+            r.text = seg
+            r.font.size, r.font.bold, r.font.name = Pt(pt), bold, font
+            r.font.color.rgb = _rgb(color)
+            if ital:
+                r.font.italic = True
     return tb
 
 
@@ -174,7 +215,7 @@ def title_slide(prs, theme: Theme, title: str, author: str, *, name: str = "Titl
     else:
         _rect(s, 0, H - Inches(0.5), W, Pt(3), theme.accent)
     _text(s, (m, Inches(2.6), W - 2 * m - Inches(2), Inches(2.2)), title, pt=40, bold=True,
-          color=theme.ink, font=theme.font, anchor=MSO_ANCHOR.TOP)
+          color=theme.ink, font=theme.font, anchor=MSO_ANCHOR.TOP, name=TITLE_NAME, markup=True)
     _text(s, (m, Inches(4.9), W - 2 * m, Inches(0.5)), author, pt=24,
           color=theme.ink, font=theme.font)
     if theme.title_logo and Path(theme.title_logo).exists():
@@ -185,30 +226,77 @@ def title_slide(prs, theme: Theme, title: str, author: str, *, name: str = "Titl
     return s
 
 
-def content_slide(prs, theme: Theme, title: str, footer: str = "", *, name: str | None = None):
-    """Title + chrome; returns (slide, box) where box is the free area below the title."""
+def content_slide(prs, theme: Theme, title: str, footer: str = "", *, name: str | None = None,
+                  show_title: bool = True):
+    """Title + chrome; returns (slide, box) where box is the free area below the title.
+
+    `show_title=False` prints no title: `title` still names the slide (PowerPoint's navigation, the
+    notes header, `diff`), and the box starts at the top margin, so a figure fitted to it grows into
+    the space. For a slide whose picture says it all; the title is then said, not shown."""
     s = _blank(prs)
     W = SLIDE_W
     m = Inches(0.5)
+    if not show_title:
+        bottom = _chrome(s, theme, footer, is_title=False)
+        set_slide_name(s, name or plain(title))
+        return s, (m, m, W - 2 * m, bottom - m)
     # Sized for a two-line title at title_pt, since assertion titles often wrap.
     _text(s, (m, Inches(0.3), W - 2 * m - Inches(0.6), Inches(1.1)), title, pt=theme.title_pt,
-          bold=True, color=theme.ink, font=theme.font, anchor=MSO_ANCHOR.MIDDLE)
+          bold=True, color=theme.ink, font=theme.font, anchor=MSO_ANCHOR.MIDDLE, name=TITLE_NAME,
+          markup=True)
     top = Inches(1.6)
     if theme.rule == "title":
         _rect(s, m, Inches(1.47), Inches(1.2), Pt(3), theme.accent)
         top = Inches(1.7)
     bottom = _chrome(s, theme, footer, is_title=False)
-    set_slide_name(s, name or title)
+    set_slide_name(s, name or plain(title))
     return s, (m, top, W - 2 * m, bottom - top)
 
 
 def bullets(slide, box, items: list[str], theme: Theme):
     """Top-level bullets only. No `level` argument: sub-bullets are secondary text."""
     tb = _text(slide, box, [f"•  {b}" for b in items], pt=theme.body_pt,
-               color=theme.ink, font=theme.font)
+               color=theme.ink, font=theme.font, markup=True)
     for p in tb.text_frame.paragraphs:
         p.space_after = Pt(10)
     return tb
+
+
+def text(slide, box, text: str | list[str], theme: Theme, *, pt: int | None = None, bold: bool = False,
+         align=PP_ALIGN.LEFT, anchor=MSO_ANCHOR.TOP, name: str | None = None):
+    """A text box in the theme's ink and font (default size: body). One paragraph per list item,
+    `*...*` for italic runs. There is no colour argument, and a size under MIN_BODY_PT raises:
+    this is main content, never a caption."""
+    pt = theme.body_pt if pt is None else pt
+    if pt < MIN_BODY_PT:
+        raise ValueError(f"{pt} pt is below the {MIN_BODY_PT} pt slide floor; say it, or put it in the notes")
+    return _text(slide, box, text, pt=pt, bold=bold, color=theme.ink, font=theme.font,
+                 align=align, anchor=anchor, name=name, markup=True)
+
+
+TAG_W, TAG_H = Inches(2.0), Inches(0.4)
+
+
+def tag(slide, theme: Theme, label: str):
+    """A black-outlined label (e.g. "Expected result") in the top-right corner, above the title row,
+    so it costs the figure no room. A one-line title clears it; a title that wraps to two lines
+    reaches ~0.45 in and would touch it, so keep tagged titles to one line."""
+    tb = _text(slide, (SLIDE_W - Inches(0.5) - TAG_W, Inches(0.12), TAG_W, TAG_H), label, pt=18,
+               color=theme.ink, font=theme.font, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE,
+               name="figlib-tag", markup=True)
+    tb.line.color.rgb, tb.line.width = _rgb(theme.ink), Pt(1.25)
+    return tb
+
+
+CREDIT_H = Inches(0.4)
+
+
+def credit(slide, theme: Theme, line: str):
+    """A credit line ("Credit: A. Person") in ink at 18 pt, bottom left, standing on the footer rule
+    (or band). Add it after the figure so it sits on top."""
+    rule_top = SLIDE_H - (Inches(0.42) if theme.rule == "band" else Inches(0.5))
+    return _text(slide, (Inches(0.1), rule_top - CREDIT_H, Inches(6), CREDIT_H), line, pt=18,
+                 color=theme.ink, font=theme.font, name="figlib-credit", markup=True)
 
 
 # --------------------------------------------------------------------------- pictures
@@ -380,7 +468,8 @@ def render_equation_parts(texs: list[str], cache_dir: Path, *, pt: int = EQUATIO
     cache_dir.mkdir(parents=True, exist_ok=True)
     DPI, W_IN, H_IN, X0_IN, BASE_IN = 300, 16.0, 3.0, 0.1, 1.5          # one canvas for every piece
     rc = {"mathtext.fontset": "custom", "mathtext.rm": "Carlito", "mathtext.it": "Carlito:italic",
-          "mathtext.bf": "Carlito:bold", "svg.fonttype": "path", "font.family": fonts.STACK_LIST}
+          "mathtext.bf": "Carlito:bold", "svg.fonttype": "path", "font.family": fonts.STACK_LIST,
+          "svg.hashsalt": "figlib"}          # with no Date below: the same equation, the same SVG bytes
     raw = []
     for tex in texs:
         key = hashlib.sha1(f"v2|{tex}|{pt}|{color}".encode()).hexdigest()[:12]
@@ -390,7 +479,7 @@ def render_equation_parts(texs: list[str], cache_dir: Path, *, pt: int = EQUATIO
                 fig = plt.figure(figsize=(W_IN, H_IN))
                 fig.text(X0_IN / W_IN, BASE_IN / H_IN, f"${tex}$", fontsize=pt, color=f"#{color}",
                          va="baseline", ha="left")
-                fig.savefig(svg_full, transparent=True)
+                fig.savefig(svg_full, transparent=True, metadata={"Date": None})
                 fig.savefig(png_full, dpi=DPI, transparent=True)
                 plt.close(fig)
         alpha = np.asarray(Image.open(png_full).convert("RGBA"))[:, :, 3]
@@ -483,6 +572,39 @@ def add_equation_column(slide, lines: list, box, cache_dir: Path, *, pt: int = E
         out.append(pics)
         y += h + gap
     return out
+
+
+def add_equation_strip(slide, parts: list[str], box, cache_dir: Path, *, pt: int = EQUATION_PT):
+    """Pieces of ONE equation line, side by side on a shared baseline, centred at the top of `box`
+    (so a click can reveal a term at a time). Returns (pictures, box left over)."""
+    left, top, w, h = box
+    rendered = render_equation_parts(parts, cache_dir, pt=pt)
+    part_gap = Inches(0.28 * pt / 72)                      # as add_equation_column spaces pieces
+    line_w = sum(Inches(r[2]) for r in rendered) + part_gap * (len(parts) - 1) + Inches(0.02)
+    line_h = Inches(rendered[0][3])
+    pics = add_equation_column(slide, [parts], (int(left + (w - line_w) / 2), top, int(line_w), line_h),
+                               cache_dir, pt=pt)[0]
+    rest = top + line_h + EQUATION_GAP
+    return pics, (left, rest, w, top + h - rest)
+
+
+def veil(slide, shapes, *, alpha: float = 0.7, pad=Inches(0.05)):
+    """A white rectangle at `alpha` opacity over `shapes` (their joint bounding box), to grey them out on
+    a click ("these terms are zero here"). Returns the rectangle; fade it in with `animate`."""
+    x0 = min(s.left for s in shapes) - pad
+    y0 = min(s.top for s in shapes) - pad
+    x1 = max(s.left + s.width for s in shapes) + pad
+    y1 = max(s.top + s.height for s in shapes) + pad
+    rect = _rect(slide, x0, y0, x1 - x0, y1 - y0, "FFFFFF")
+    clr = rect.fill._xPr.find(qn("a:solidFill")).find(qn("a:srgbClr"))
+    clr.append(clr.makeelement(qn("a:alpha"), {"val": str(round(alpha * 100000))}))
+    # the autoshape's theme <p:style> draws a grey drop shadow through the translucent white,
+    # turning the veil into a grey box instead of a fade
+    st = rect._element.find(qn("p:style"))
+    if st is not None:
+        rect._element.remove(st)
+    rect.name = "figlib-veil"
+    return rect
 
 
 def add_movie(slide, mp4: Path, poster: Path, box):
@@ -580,6 +702,10 @@ def animate(slide, steps, *, slide_w: int, slide_h: int, auto=None, loop=()) -> 
     slide, hence slide_w/slide_h. LibreOffice/PDF renders show every shape at its start position; the
     animation can only be checked in PowerPoint.
     """
+    if not steps and not auto:
+        if loop:
+            raise ValueError("a movie in `loop` has no play effect")
+        return              # no clicks: write no timing at all (an empty main sequence is not valid)
     ids = iter(range(3, 100_000))
     at: dict[int, tuple[float, float]] = {}
     clicks = []
@@ -726,10 +852,12 @@ def lint_deck(prs, *, min_pt: int = MIN_BODY_PT) -> list[str]:
 NEAR_WRAP = 0.01        # PowerPoint and LibreOffice disagree on lines 0.6-0.8% past the box (2026-11-23)
 
 
-def _measure(bold: bool):
+def _measure(bold: bool, italic: bool = False):
     from PIL import ImageFont
     from figlib import fonts
-    face = ImageFont.truetype(str(fonts.FONT_DIR / ("Carlito-Bold.ttf" if bold else "Carlito-Regular.ttf")), 1000)
+    style = {(False, False): "Regular", (True, False): "Bold",
+             (False, True): "Italic", (True, True): "BoldItalic"}[(bool(bold), bool(italic))]
+    face = ImageFont.truetype(str(fonts.FONT_DIR / f"Carlito-{style}.ttf"), 1000)
     return lambda text, pt: face.getlength(text) * pt / 1000      # Carlito = Calibri's widths, in pt
 
 
@@ -740,7 +868,13 @@ def near_wraps(prs, tol: float = NEAR_WRAP) -> list:
     any break decision within `tol` of the box edge. In that band a LibreOffice render can show one
     line where PowerPoint wraps (lines up to ~0.8% past the box), so a clean render there proves
     nothing: shorten the text, or check that slide in PowerPoint. The footer is skipped."""
-    out, meas = [], {True: _measure(True), False: _measure(False)}
+    out, meas = [], {}
+
+    def face(key):
+        if key not in meas:
+            meas[key] = _measure(*key)
+        return meas[key]
+
     for i, slide in enumerate(prs.slides):
         for sh in slide.shapes:
             if not sh.has_text_frame or sh.name == FOOTER_NAME:
@@ -751,14 +885,31 @@ def near_wraps(prs, tol: float = NEAR_WRAP) -> list:
                 runs = [r for r in para.runs if r.text]
                 if not runs or not runs[0].font.size:
                     continue
-                text, pt, m = "".join(r.text for r in runs), runs[0].font.size.pt, meas[bool(runs[0].font.bold)]
-                words = text.split(" ")
-                line, worst = words[0], None
-                for w in words[1:]:
-                    r = m(line + " " + w, pt) / box
+                pt = runs[0].font.size.pt
+                # each character in its own run's face (an italic species name is narrower)
+                keys = [(bool(r.font.bold), bool(r.font.italic)) for r in runs for _ in r.text]
+                text = "".join(r.text for r in runs)
+
+                def width(a, b):
+                    total = 0.0
+                    while a < b:
+                        j = a
+                        while j < b and keys[j] == keys[a]:
+                            j += 1
+                        total += face(keys[a])(text[a:j], pt)
+                        a = j
+                    return total
+                spans, pos = [], 0
+                for w in text.split(" "):
+                    spans.append((pos, pos + len(w)))
+                    pos += len(w) + 1
+                start, worst = spans[0][0], None
+                for ws, we in spans[1:]:
+                    r = width(start, we) / box
                     if abs(r - 1) < tol and (worst is None or abs(r - 1) < abs(worst - 1)):
                         worst = r
-                    line = line + " " + w if r <= 1 else w
+                    if r > 1:
+                        start = ws
                 if worst is not None:
                     out.append((i, text, round(worst, 4)))
     return out
@@ -768,3 +919,189 @@ def require_clean(prs, **kw) -> None:
     errs = lint_deck(prs, **kw)
     if errs:
         raise SystemExit("deck lint FAILED:\n  " + "\n  ".join(errs))
+
+
+# --------------------------------------------------------------------------- diff
+
+@dataclass(frozen=True)
+class Change:
+    slide: str          # "4 (S04 — Title)", numbered as in the edited deck; "built 14 (...)" for a deleted one
+    kind: str           # added-slide deleted-slide title text+ text- picture+ picture- moved clicks notes
+    detail: str
+
+
+def _marked(tf) -> str:
+    """A text frame's text with italic runs written back as *...*; paragraphs joined by " / "."""
+    paras = []
+    for p in tf.paragraphs:
+        out, ital = [], False
+        for r in p.runs:
+            i = bool(r.font.italic) if r.text.strip() else ital     # a blank run keeps the state
+            if i != ital:
+                out.append("*")
+                ital = i
+            out.append(r.text.replace("*", "\\*"))
+        if ital:
+            out.append("*")
+        paras.append("".join(out))
+    return " / ".join(paras).strip()
+
+
+def _title_shape(slide):
+    """The title box: named TITLE_NAME, or (decks built before shapes were named) the text box with the
+    largest type, at title size (>= 28 pt), in the top 3 in. None for an untitled slide."""
+    best = None
+    for sh in slide.shapes:
+        if sh.name == TITLE_NAME and sh.has_text_frame:
+            return sh
+        if not sh.has_text_frame or sh.name == FOOTER_NAME or sh.top is None or sh.top > Inches(3):
+            continue
+        sizes = [r.font.size.pt for p in sh.text_frame.paragraphs for r in p.runs if r.font.size and r.text.strip()]
+        if sizes and max(sizes) >= 28 and (best is None or max(sizes) > best[0]):
+            best = (max(sizes), sh)
+    return best[1] if best else None
+
+
+def _media_sum(slide, sh) -> str | None:
+    """A checksum of the shape's media; None for no media. An SVG picture is its SVG alone (the PNG
+    fallback is derived, and can be dropped on save); anything else, every part it links to (movie
+    + poster), order-free because PowerPoint renumbers relationship ids on save."""
+    import hashlib
+    svg = sh._element.find(f".//{{{NS_ASVG}}}svgBlip")
+    if svg is not None:
+        rids = [svg.get(qn("r:embed"))]
+    else:
+        rids = sorted({v for el in sh._element.iter() for k, v in el.attrib.items() if k.startswith(f"{{{NS_R}}}")})
+    sums = set()
+    for rid in rids:
+        rel = slide.part.rels.get(rid)
+        if rel is not None and not rel.is_external:
+            sums.add(hashlib.sha1(rel.target_part.blob).hexdigest())
+    return hashlib.sha1("".join(sorted(sums)).encode()).hexdigest()[:10] if sums else None
+
+
+def _inches(sh) -> str:
+    return "(" + ", ".join(f"{Emu(v).inches:.2f}" for v in (sh.left, sh.top, sh.width, sh.height)) + ") in"
+
+
+def _slide_facts(slide) -> dict:
+    title = _title_shape(slide)
+    texts, pics = [], []
+    for sh in slide.shapes:
+        if (title is not None and sh.shape_id == title.shape_id) or sh.name in (FOOTER_NAME, "logo", "logo-slot") \
+                or sh.left is None:
+            continue
+        m = _media_sum(slide, sh)
+        if m is not None:
+            pics.append((m, sh))
+        elif sh.has_text_frame and sh.text_frame.text.strip():
+            texts.append((_marked(sh.text_frame), sh))
+    from lxml import etree
+    timing = slide._element.find(qn("p:timing"))
+    xml = "" if timing is None else etree.tostring(timing, encoding="unicode")
+    notes = slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else ""
+    name = slide._element.find(qn("p:cSld")).get("name") or ""
+    no_fb = sum(1 for _, sh in pics if sh._element.find(f".//{{{NS_ASVG}}}svgBlip") is not None
+                and sh._element.find(f".//{{{NS_A}}}blip").get(qn("r:embed")) is None)
+    return {"name": name, "title": _marked(title.text_frame) if title is not None else "",
+            "texts": texts, "pics": pics, "no_fallback": no_fb, "clicks": xml.count('nodeType="clickEffect"'),
+            "effects": xml.count("presetClass="), "notes": notes.strip()}
+
+
+MOVE_TOL = Inches(0.05)
+
+
+def diff(built, edited) -> list[Change]:
+    """What changed between a deck as built and the same deck after hand edits in PowerPoint, for
+    carrying the edits back into the outline.
+
+    Reported: added/deleted slides; titles (italic runs as *...*); text boxes added or deleted (a
+    changed box shows as both); pictures and movies added, deleted or replaced, by checksum of the
+    media itself; pictures and text boxes moved or resized (> 0.05 in); click and effect counts;
+    speaker notes, line by line; SVG pictures that lost their PNG fallback (a renderer without SVG
+    support, LibreOffice among them, draws them blank). Pictures compare by their SVG when they
+    have one. Ignored: title-box geometry, which PowerPoint's autofit rewrites
+    on every save, and text-box heights for the same reason. Slides are matched by their slide
+    name (figlib names every slide; PowerPoint keeps it), else by title.
+    """
+    import difflib
+    a = [_slide_facts(s) for s in Presentation(str(built)).slides]
+    b = [_slide_facts(s) for s in Presentation(str(edited)).slides]
+    key = lambda f: f["name"] or f["title"]                                          # noqa: E731
+    label = lambda i, f: f"{i + 1} ({f['name'] or f['title'][:50]})"               # noqa: E731
+    out: list[Change] = []
+    pairs = []
+    sm = difflib.SequenceMatcher(a=[key(f) for f in a], b=[key(f) for f in b], autojunk=False)
+    for op, i0, i1, j0, j1 in sm.get_opcodes():
+        if op == "equal":
+            pairs += zip(range(i0, i1), range(j0, j1))
+            continue
+        n = min(i1 - i0, j1 - j0) if op == "replace" else 0     # renamed in place: pair by position
+        pairs += zip(range(i0, i0 + n), range(j0, j0 + n))
+        out += [Change("built " + label(i, a[i]), "deleted-slide", a[i]["title"]) for i in range(i0 + n, i1)]
+        out += [Change(label(j, b[j]), "added-slide", b[j]["title"]) for j in range(j0 + n, j1)]
+    lost = sum(f["no_fallback"] for f in b) - sum(f["no_fallback"] for f in a)
+    if lost > 0:
+        out.append(Change("(deck)", "no-fallback", f"{lost} SVG pictures lost their PNG fallback on save: "
+                                                   "LibreOffice renders of the edited deck draw them blank"))
+    for i, j in sorted(pairs, key=lambda p: p[1]):
+        fa, fb, where = a[i], b[j], label(j, b[j])
+        if fa["title"] != fb["title"]:
+            out.append(Change(where, "title", f"{fa['title']!r} -> {fb['title']!r}"))
+        for kind, items_a, items_b, tol_h in (("text", fa["texts"], fb["texts"], False),
+                                              ("picture", fa["pics"], fb["pics"], True)):
+            left = list(items_b)
+            for k, sh in items_a:
+                same = [x for x in left if x[0] == k]          # the same media twice: take the nearest
+                hit = min(same, key=lambda x: abs(x[1].left - sh.left) + abs(x[1].top - sh.top), default=None)
+                if hit is None:
+                    out.append(Change(where, kind + "-", f"{k!r} {_inches(sh)}" if kind == "text"
+                                      else f"{sh.name} [{k}] {_inches(sh)}"))
+                    continue
+                left.remove(hit)
+                dims = ("left", "top", "width") + (("height",) if tol_h else ())
+                if any(abs(getattr(sh, d) - getattr(hit[1], d)) > MOVE_TOL for d in dims):
+                    out.append(Change(where, "moved", f"{kind} {k if kind == 'picture' else repr(k[:40])}: "
+                                                      f"{_inches(sh)} -> {_inches(hit[1])}"))
+            for k, sh in left:
+                out.append(Change(where, kind + "+", f"{k!r} {_inches(sh)}" if kind == "text"
+                                  else f"{sh.name} [{k}] {_inches(sh)}"))
+        if (fa["clicks"], fa["effects"]) != (fb["clicks"], fb["effects"]):
+            out.append(Change(where, "clicks", f"{fa['clicks']} clicks / {fa['effects']} effects -> "
+                                               f"{fb['clicks']} clicks / {fb['effects']} effects"))
+        if fa["notes"] != fb["notes"]:
+            d = [ln for ln in difflib.unified_diff(fa["notes"].splitlines(), fb["notes"].splitlines(),
+                                                   lineterm="", n=0) if ln[:1] in "+-" and ln[:3] not in ("+++", "---")]
+            out.append(Change(where, "notes", "\n".join(d)))
+    return out
+
+
+def format_diff(changes: list[Change]) -> str:
+    if not changes:
+        return "no differences"
+    lines, cur = [], None
+    for c in changes:
+        if c.slide != cur:
+            lines.append(f"slide {c.slide}")
+            cur = c.slide
+        body = c.detail.replace("\n", "\n      ")
+        lines.append(f"  {c.kind:<13} {body}")
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(prog="python -m figlib.deck", description="deck tools")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("diff", help="what was changed by hand between a built deck and an edited copy")
+    d.add_argument("built", type=Path)
+    d.add_argument("edited", type=Path)
+    a = ap.parse_args(argv)
+    changes = diff(a.built, a.edited)
+    print(format_diff(changes))
+    return 1 if changes else 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main())

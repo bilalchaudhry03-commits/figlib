@@ -10,8 +10,19 @@ Checks, in headless Chromium:
   MISSING GLYPH  a character the deck font (Carlito/Calibri) can't draw
   FONT        a text style that doesn't render with Calibri/Carlito metrics, so the
               layout was measured in a face PowerPoint won't use (monospace stacks are skipped)
+  COUNT       a group marked data-expected-count="N" draws a different number of items: its
+              direct children that render with their centre on the canvas. A copy that was never
+              placed, or placed off the edge, can't be seen missing; this counts it. Placement
+              code that may give up sets the attribute to what it was ASKED for (figlib's
+              scatter helper does: python -m figlib.jslib).
+  LEADER      a line marked data-leader (or the lines inside a <g data-leader>) passes through
+              artwork on its way: a filled shape, or a text label, other than the ones its two ends
+              sit in. Backgrounds and panels (filled shapes over 20% of the canvas) and white fills
+              don't count; mark artwork data-obstacle to count it anyway (stroke-only art included),
+              data-no-obstacle to exempt it.
 
-Text over shapes is not checked: most labels sit on a panel rect by design.
+Text over shapes is not otherwise checked: most labels sit on a panel rect by design. Every
+<g data-layer> (an animated figure's layers) is shown for COUNT and LEADER, so later clicks count.
 Exits 1 on any finding, so it can gate an export.
 """
 from __future__ import annotations
@@ -25,7 +36,7 @@ from playwright.sync_api import sync_playwright
 
 from figlib import fonts as _fonts
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 # An intersection must be at least this many viewBox units in BOTH axes, and
 # cover at least this fraction of the smaller box, before it counts. Loose on
@@ -74,6 +85,85 @@ PROBE = """() => {
 }"""
 
 
+# Runs after PROBE, with every animation layer shown.
+EXTRA = """(step) => {
+  document.querySelectorAll('[data-layer]').forEach(g => { g.style.display = ''; });
+  const svg = document.querySelector('svg');
+  const vb = svg.viewBox.baseVal;
+  const rootInv = svg.getScreenCTM().inverse();
+  const toRoot = el => rootInv.multiply(el.getScreenCTM());
+  const name = el => el.id ? '#' + el.id : (el.getAttribute('class') ? el.tagName + '.' + el.getAttribute('class').split(' ')[0] : el.tagName);
+  const box = (el, b, m) => {
+    const ps = [[b.x, b.y], [b.x + b.width, b.y], [b.x, b.y + b.height], [b.x + b.width, b.y + b.height]]
+      .map(([x, y]) => new DOMPoint(x, y).matrixTransform(m));
+    return {x0: Math.min(...ps.map(p => p.x)), x1: Math.max(...ps.map(p => p.x)),
+            y0: Math.min(...ps.map(p => p.y)), y1: Math.max(...ps.map(p => p.y))};
+  };
+  const shown = el => { const cs = getComputedStyle(el);
+    return el.getScreenCTM() && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) !== 0; };
+
+  // --- COUNT
+  const counts = [];
+  svg.querySelectorAll('[data-expected-count]').forEach(g => {
+    const want = parseInt(g.getAttribute('data-expected-count'), 10);
+    let drawn = 0, off = 0, hidden = 0;
+    for (const c of g.children) {
+      if (!(c instanceof SVGGraphicsElement)) continue;
+      let b = null; try { b = c.getBBox(); } catch (e) {}
+      if (!shown(c) || !b || (!b.width && !b.height)) { hidden++; continue; }
+      const q = box(c, b, toRoot(c)), cx = (q.x0 + q.x1) / 2, cy = (q.y0 + q.y1) / 2;
+      if (cx < vb.x || cx > vb.x + vb.width || cy < vb.y || cy > vb.y + vb.height) { off++; continue; }
+      drawn++;
+    }
+    counts.push({group: name(g), want, drawn, off, hidden});
+  });
+
+  // --- LEADER
+  const leaders = [...svg.querySelectorAll('[data-leader]')].flatMap(el =>
+    el instanceof SVGGeometryElement ? [el] : [...el.querySelectorAll('line, path, polyline')]);
+  const area = vb.width * vb.height, obst = [];
+  svg.querySelectorAll('path, circle, ellipse, rect, polygon, text').forEach(el => {
+    if (el.closest('[data-leader], [data-no-obstacle], defs, marker, clipPath, mask, pattern, symbol')) return;
+    if (el.tagName === 'text' && el.parentNode.closest('text')) return;
+    if (!shown(el)) return;
+    const cs = getComputedStyle(el), forced = !!el.closest('[data-obstacle]');
+    if (el.tagName !== 'text' && !forced &&
+        (cs.fill === 'none' || parseFloat(cs.fillOpacity) === 0 || cs.fill === 'rgb(255, 255, 255)')) return;
+    let b = null; try { b = el.getBBox(); } catch (e) {}
+    if (!b || (!b.width && !b.height)) return;
+    const m = toRoot(el), q = box(el, b, m);
+    if (!forced && el.tagName !== 'text' && (q.x1 - q.x0) * (q.y1 - q.y0) > 0.2 * area) return;
+    obst.push({el, q, inv: m.inverse(), text: el.tagName === 'text', stroke: forced && cs.stroke !== 'none'});
+  });
+  const inside = (o, p) => {
+    if (p.x < o.q.x0 || p.x > o.q.x1 || p.y < o.q.y0 || p.y > o.q.y1) return false;
+    if (o.text) return true;
+    const l = new DOMPoint(p.x, p.y).matrixTransform(o.inv);
+    return o.el.isPointInFill(l) || (o.stroke && o.el.isPointInStroke(l));
+  };
+  const crossings = [];
+  leaders.forEach(el => {
+    if (!shown(el)) return;
+    const L = el.getTotalLength();
+    if (!L) return;
+    const m = toRoot(el), pts = [];
+    for (let s = 0; s < L; s += step) pts.push(el.getPointAtLength(s).matrixTransform(m));
+    pts.push(el.getPointAtLength(L).matrixTransform(m));
+    const ends = [pts[0], pts[pts.length - 1]];
+    for (const o of obst) {
+      if (ends.some(e => inside(o, e))) continue;          // what the leader points at, or starts from
+      const hit = pts.slice(1, -1).filter(p => inside(o, p));
+      if (hit.length) crossings.push({leader: name(el), what: name(o.el), x: hit[0].x, y: hit[0].y,
+                                      len: hit.length * step, text: o.text ? (o.el.textContent || '').trim().slice(0, 30) : ''});
+    }
+  });
+  return {counts, crossings, n_leaders: leaders.length};
+}"""
+
+#: LEADER samples each leader every this many viewBox units.
+LEADER_STEP = 2.0
+
+
 def probe(html: Path, wait_ms: int) -> dict:
     url = html.resolve().as_uri()
     with sync_playwright() as pw:
@@ -84,6 +174,7 @@ def probe(html: Path, wait_ms: int) -> dict:
         page.wait_for_timeout(wait_ms)
         data = page.evaluate(PROBE)
         data["font"] = _fonts.font_mismatches(page)
+        data.update(page.evaluate(EXTRA, LEADER_STEP))
         browser.close()
     return data
 
@@ -205,6 +296,19 @@ def main() -> int:
                       "detail": f"renders {100 * (r['ratio'] - 1):+.0f}% vs Calibri/Carlito, "
                                 f"e.g. {r['sample']!r}; declare figlib.fonts.STACK"})
 
+    # --- COUNT -----------------------------------------------------------------
+    for c in d["counts"]:
+        if c["drawn"] != c["want"]:
+            why = ", ".join(f"{n} {k}" for k, n in (("off the canvas", c["off"]), ("not rendered", c["hidden"])) if n)
+            fails.append({"kind": "COUNT", "text": c["group"],
+                          "detail": f"{c['drawn']} drawn, {c['want']} expected" + (f" ({why})" if why else "")})
+
+    # --- LEADER ----------------------------------------------------------------
+    for x in d["crossings"]:
+        what = f"text {x['text']!r}" if x["text"] else x["what"]
+        fails.append({"kind": "LEADER", "text": f"{x['leader']} crosses {what}",
+                      "detail": f"for ~{x['len']:.0f} units from ({x['x']:.0f}, {x['y']:.0f})"})
+
     if a.json:
         print(json.dumps({"file": str(a.html), "viewBox": [vbw, vbh],
                           "scale_pt_per_unit": scale, "n_text": len(texts),
@@ -219,10 +323,12 @@ def main() -> int:
               "font sizes here can make the viewBox taller and rendered type "
               "SMALLER; cut content or split the figure instead.")
     if not fails:
+        extra = "".join([f", {len(d['counts'])} counted group(s) complete" if d["counts"] else "",
+                         f", {d['n_leaders']} leader(s) clear" if d["n_leaders"] else ""])
         print(f"  clean — no overflow, no text collisions, nothing below "
-              f"{a.min_pt:g}pt, every glyph in the font, measured in Carlito")
+              f"{a.min_pt:g}pt, every glyph in the font, measured in Carlito{extra}")
         return 0
-    for kind in ("OVERFLOW", "OVERLAP", "SMALL TYPE", "MISSING GLYPH", "FONT"):
+    for kind in ("OVERFLOW", "OVERLAP", "SMALL TYPE", "MISSING GLYPH", "FONT", "COUNT", "LEADER"):
         rows = [f for f in fails if f["kind"] == kind]
         if not rows:
             continue

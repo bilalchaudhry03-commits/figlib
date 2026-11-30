@@ -15,16 +15,16 @@ dropped. Use its checks instead of eyeballing a PNG.
 python -c "import figlib, sys; print(figlib.__version__, sys.executable)"   # which figlib, in which Python
 ```
 
-This skill matches figlib **0.5.0**. If figlib is missing, install it into the project's environment (its
+This skill matches figlib **0.6.0**. If figlib is missing, install it into the project's environment (its
 venv or conda env). If the project has none, ask the user which to use; never install into the system
 Python or with `--user`.
 
 ```bash
-pip install "figlib[all] @ git+https://github.com/bilalchaudhry03-commits/figlib.git@v0.5.0"
+pip install "figlib[all] @ git+https://github.com/bilalchaudhry03-commits/figlib.git@v0.6.0"
 python -m playwright install chromium     # once per machine, for check_layout / export_svg
 ```
 
-If the installed version is older than 0.5.0, tell the user and offer to upgrade with the same line; some
+If the installed version is older than 0.6.0, tell the user and offer to upgrade with the same line; some
 calls in this skill may not exist in older versions. Extras, if they want less: `html`, `deck`, `video`, `structure`.
 Carlito is a free font with Calibri's exact letter widths, so a layout checked here holds in PowerPoint.
 PNGs rendered here use Carlito; for HTML figures the exported SVG is the authority.
@@ -58,8 +58,11 @@ fig.savefig(out)
 ## HTML+SVG figures
 
 ```bash
-python -m figlib.check_layout fig.html                  # exits 1 on overflow, overlap, small type, missing glyph, FONT
+python -m figlib.check_layout fig.html                  # exits 1 on overflow, overlap, small type, missing glyph, FONT,
+                                                        #   COUNT (data-expected-count), LEADER (data-leader)
 python -m figlib.export_svg fig.html fig.svg --group    # standalone SVG for PowerPoint/Illustrator
+python -m figlib.export_png fig.html fig.png            # 3x PNG, where SVG won't do
+python -m figlib.jslib figs/                            # figlib_scatter.js + figlib_cell.js beside the figure
 ```
 
 Run `check_layout` first and fix everything it reports before exporting. The exporter writes colours,

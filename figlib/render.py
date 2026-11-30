@@ -1,6 +1,11 @@
 """Render a .pptx to per-slide PNGs and a contact sheet, so a deck can be looked at between edits.
 
     python -m figlib.render talk.pptx           # -> talk_render/slide-01.png ..., contact.png, talk.pdf
+    python -m figlib.render talk.pptx --slides 2,6-8    # just those: slide-02.png ..., contact_slides-2-6-8.png
+
+`--slides` renders a copy of the deck with every other slide removed, which is what makes it fast
+(the converter's time goes with the deck's size); slide PNGs keep their numbers in the full deck,
+overwrite only those slides' PNGs, and the PDF and contact sheet are named for the selection.
 
 The deck is exported to PDF by PowerPoint if it is installed, else by headless LibreOffice, and
 pypdfium2 rasterises the PDF. The engine used is printed (`Report.engine`). FIGLIB_RENDERER=powerpoint
@@ -74,6 +79,7 @@ class Report:
     pngs: list
     contact: Path
     engine: str                                       # "powerpoint" or "libreoffice"
+    slides: list = field(default_factory=list)        # the slide numbers rendered (all, unless selected)
     stacked: list = field(default_factory=list)       # slide numbers with click builds / animations
     movies: list = field(default_factory=list)        # slide numbers whose movies show as posters
     fonts: list = field(default_factory=list)         # fonts in the PDF
@@ -141,6 +147,32 @@ def slide_flags(pptx: Path) -> tuple[list, list]:
         if "videoFile" in xml:
             movies.append(i)
     return stacked, movies
+
+
+def parse_slides(text: str) -> list[int]:
+    """"2,6-8" -> [2, 6, 7, 8]."""
+    out = []
+    for part in text.replace(" ", "").split(","):
+        if part:
+            a, _, b = part.partition("-")
+            out += range(int(a), int(b or a) + 1)
+    return sorted(set(out))
+
+
+def keep_slides(pptx: Path, keep: list[int]) -> None:
+    """Remove every slide not in `keep` (1-based) from `pptx`, in place. Removed slides' media go too."""
+    from pptx import Presentation
+    prs = Presentation(pptx)
+    ids = prs.slides._sldIdLst
+    n = len(ids)
+    bad = [k for k in keep if not 1 <= k <= n]
+    if bad or not keep:
+        raise ValueError(f"slides {bad or keep} not in the deck's 1..{n}")
+    for i, sid in reversed(list(enumerate(list(ids), 1))):
+        if i not in keep:
+            prs.part.drop_rel(sid.rId)
+            ids.remove(sid)
+    prs.save(pptx)
 
 
 def declared_fonts(pptx: Path) -> set:
@@ -270,7 +302,8 @@ def _pdf_powerpoint(deck: Path) -> Path:
 
 
 def render(pptx: Path, out_dir: Path | None = None, *, dpi: int = 110,
-           soffice: str | None = None) -> Report:
+           soffice: str | None = None, slides: list[int] | None = None) -> Report:
+    """Render `pptx` (or only `slides`, 1-based) to PDF, slide PNGs and a contact sheet in `out_dir`."""
     import pypdfium2 as pdfium
     pptx = Path(pptx).resolve()
     out_dir = Path(out_dir).resolve() if out_dir else pptx.with_name(pptx.stem + "_render")
@@ -284,6 +317,9 @@ def render(pptx: Path, out_dir: Path | None = None, *, dpi: int = 110,
         work = Path(tmp)
         deck_copy = work / "deck.pptx"
         shutil.copy(pptx, deck_copy)
+        if slides:
+            slides = sorted(set(slides))
+            keep_slides(deck_copy, slides)
         if engine == "powerpoint":
             try:
                 made = _pdf_powerpoint(deck_copy)
@@ -301,26 +337,32 @@ def render(pptx: Path, out_dir: Path | None = None, *, dpi: int = 110,
                 made = _pdf_libreoffice(deck_copy, None)
         else:
             made = _pdf_libreoffice(deck_copy, soffice)
-        pdf = out_dir / (pptx.stem + ".pdf")
+        tag = "_slides-" + "-".join(map(str, slides)) if slides else ""
+        pdf = out_dir / f"{pptx.stem}{tag}.pdf"
         shutil.copy(made, pdf)
 
-    for old in out_dir.glob("slide-*.png"):
-        old.unlink()
     doc = pdfium.PdfDocument(pdf)
+    numbers = slides or list(range(1, len(doc) + 1))
+    if len(numbers) != len(doc):
+        raise RuntimeError(f"the PDF has {len(doc)} pages for {len(numbers)} slides")
+    if not slides:
+        for old in out_dir.glob("slide-*.png"):        # a full render replaces every slide
+            old.unlink()
     pngs = []
-    for i in range(len(doc)):
-        p = out_dir / f"slide-{i + 1:02d}.png"
+    for i, num in enumerate(numbers):
+        p = out_dir / f"slide-{num:02d}.png"
         doc[i].render(scale=dpi / 72).to_pil().save(p)
         pngs.append(p)
     doc.close()
 
     stacked, movies = slide_flags(pptx)
+    stacked, movies = [i for i in stacked if i in numbers], [i for i in movies if i in numbers]
     labels = [f"{i}" + ("  · layers stacked" if i in stacked else "") + ("  · movie poster" if i in movies else "")
-              for i in range(1, len(pngs) + 1)]
+              for i in numbers]
     used = pdf_fonts(pdf)
-    return Report(pdf=pdf, pngs=pngs, contact=_contact(pngs, labels, out_dir / "contact.png"),
+    return Report(pdf=pdf, pngs=pngs, contact=_contact(pngs, labels, out_dir / f"contact{tag}.png"),
                   engine=engine, fallback=fallback, stacked=stacked, movies=movies, fonts=used,
-                  substituted=_substituted(used, declared_fonts(pptx)))
+                  substituted=_substituted(used, declared_fonts(pptx)), slides=numbers)
 
 
 def main(argv=None) -> int:
@@ -328,8 +370,10 @@ def main(argv=None) -> int:
     ap.add_argument("pptx", type=Path)
     ap.add_argument("-o", "--out", type=Path, help="output folder (default: <deck>_render/ beside the deck)")
     ap.add_argument("--dpi", type=int, default=110)
+    ap.add_argument("--slides", type=parse_slides, metavar="LIST",
+                    help="only these slides, e.g. 2,6-8 (1-based, numbered as in the full deck)")
     a = ap.parse_args(argv)
-    r = render(a.pptx, a.out, dpi=a.dpi)
+    r = render(a.pptx, a.out, dpi=a.dpi, slides=a.slides)
     print(f"rendered {len(r.pngs)} slides with {r.engine} -> {r.contact.parent}  (contact sheet: {r.contact.name})")
     if r.fallback:
         print(f"  {r.fallback}")

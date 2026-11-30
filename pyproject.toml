@@ -28,7 +28,8 @@ include = ["figlib*"]
 
 [tool.setuptools.package-data]
 figlib = ["fonts/*.ttf", "fonts/OFL.txt", "tests/*.py",
-          "starter/*.md", "starter/figs/*.py", "starter/figs/*.html", "starter/figs/*.svg"]   # tests/ has no __init__.py
+          "starter/*.md", "starter/figs/*.py", "starter/figs/*.html", "starter/figs/*.svg",
+          "js/*.js"]   # tests/ has no __init__.py
 
 [tool.setuptools.dynamic]
 version = {attr = "figlib.__version__"}   # one source of truth

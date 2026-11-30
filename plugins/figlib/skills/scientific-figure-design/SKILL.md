@@ -112,7 +112,13 @@ python -m figlib.silhouette cofold.cif --chains A=XPO1,B=RanGTP,C=cargo --view 3
 
 ## Organelles, cells and organisms: licensed icons, simplified
 
-For things that aren't single proteins (a nuclear pore, a cell, an oocyte, a frog, a tube), start
+For grey cell context around a protein (chromatin, nucleolus, ER, Golgi, mitochondria),
+`python -m figlib.jslib figs/` writes `figlib_cell.js`: flat grey drawers that each return obstacle
+circles, and `figlib_scatter.js`, which places copies of a protein clear of them (header comments
+have the API). The copies' group gets `data-expected-count`, so `check_layout` fails when fewer fit
+than were asked for: a protein that was never placed can't be seen missing.
+
+For other things that aren't single proteins (a nuclear pore, a cell, an oocyte, a frog, a tube), start
 from an existing icon rather than drawing freehand. **BioCartoon** (`pip install biocartoon`, into the
 project's environment; `biocartoon --help`) searches ~16.5k icons from several libraries, and each
 icon keeps its own licence:
@@ -139,13 +145,21 @@ icon keeps its own licence:
 
 Run `python -m figlib.check_layout fig.html` and fix everything it reports *before* looking at a
 screenshot. It finds text overflow, text-on-text collisions, type below the projection floor and
-missing glyphs. Screenshot review misses a few units of overhang at a scaled-down edge, and spending
+missing glyphs. Two more checks run when the figure opts in, and it should:
+
+- **COUNT**: any group with `data-expected-count="N"` must draw N visible, on-canvas children. Set it
+  on every group of placed copies (figlib_scatter.js does it for you).
+- **LEADER**: mark every leader line `data-leader`; it then fails if the line passes through a filled
+  shape or a text label other than what its ends touch. Panels and backgrounds (over 20% of the
+  canvas) and white fills are ignored; mark artwork `data-obstacle` to include it (stroke-only art
+  needs this), `data-no-obstacle` to exempt it. Screenshot review misses a few units of overhang at a scaled-down edge, and spending
 render-look-patch rounds on collisions a script can find is the biggest waste in this workflow.
 
 **Know what it does not check.** It compares text boxes with each other and with the canvas. It
 does not see:
 
-- text sitting on artwork (a label that slid onto a shape when the figure was scaled);
+- text sitting on artwork (a label that slid onto a shape when the figure was scaled), or a leader
+  line you didn't mark `data-leader`;
 - text overflowing its own container (a label in a fixed-radius badge);
 - a stylesheet class silently overriding a `font-size` you set in JS.
 

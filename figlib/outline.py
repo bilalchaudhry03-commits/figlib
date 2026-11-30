@@ -5,8 +5,8 @@
     python -m figlib.outline talk.md --handout  # talk_handout.pptx: animated slides as their final frame
 
 Edit the outline, never the .pptx: a rebuild overwrites it. Ported from the generals-talk
-builder (wuhrlab admin/generals/slides/py/20261030_build_generals_deck.py, 2026-11-23), which
-reproduces byte for byte through `build()`.
+builder (wuhrlab admin/generals/slides/py/20261030_build_generals_deck.py, 2026-11-23); its
+later keys (eqpart, dim, `+`, credit, italic runs) were folded in on 2026-11-30.
 
 FORMAT
 
@@ -18,24 +18,40 @@ Optional front matter, before anything else:
     root: ..                   (folder that `figure:` etc. paths are relative to; default: the outline's)
     logo: assets/shield.png    (content slides, top right; relative to root)
     title_logo: assets/lockup.png
+    body_pt: 26                (theme: body text size; also title_pt, rule bottom|band|title, logo_on all|title)
+    cache: _generated          (PNG fallbacks, equations; default: _generated beside the .pptx)
     ---
 
 One block per slide, `### S01 · Title` (main deck) or `### B01 · Title` (backup). Any other
 line before the first block is ignored, so the outline can carry its own notes. Titles are
-assertions: what the audience should conclude. Key lines under the heading:
+assertions: what the audience should conclude. In titles, bullets, labels, `tag:` and `credit:`,
+`*...*` is an italic run (species names: `*X. laevis*`); `\\*` is a literal asterisk. Key lines
+under the heading:
 
     section: title             this block is the title slide (other values are ignored)
+    title: none                print no title: the heading still names the slide (navigation, notes,
+                               `diff`), and the figure grows into the freed space. Say the title instead
     figure: figs/a.svg         the slide's picture, fitted to the content box
     build: figs/a_L2.svg       (repeatable) a same-size transparent layer over `figure:`, one per click;
                                make them with `python -m figlib.layers build a.html L1 L2 ...`
+    +build: figs/a_L3.svg      a leading `+` (on build:, eqpart:, dim:) joins the PREVIOUS click
+                               instead of taking a new one
     equation: \\tau = \\dfrac{V}{kA}   mathtext, no $; above the figure. Before `figure:` it shows
                                with the slide, after it it fades in on a click; ` @x=0.25` centres
                                it over that fraction of the figure's width
     derivation: a = b >> = c   (repeatable) equations in a right-hand column, one click per line,
                                ` >> ` splits a line into pieces revealed one click at a time
+    eqpart: \\dot{N} =          (repeatable) one piece of a single equation line in a strip at the
+                               top of the box, pieces on one baseline. Before `figure:`/`animation:`
+                               it shows with the slide; after `figure:` it fades in on a click, at its
+                               place among the `build:` lines. Not combinable with `equation:`
+    dim: 1,2                   on a click, a white veil fades in over those eqpart pieces (0-based):
+                               "these terms are zero here"
     movie: label | a.mp4 | a_poster.png   (repeatable) movies side by side, label above each
     side: figs/b.svg           a figure in an extra column beside the movies
-    tag: Expected result       a black-outlined label top right; the figure shrinks below it
+    tag: Expected result       a black-outlined label top right, above the title row (keep that
+                               slide's title to one line)
+    credit: Credit: A. Person  bottom left, on the footer rule, over the figure
     title_width: 12.67         widen this slide's title box (inches) to keep it on one line
     animation: a_anim.json     moving layers, from `python -m figlib.layers anim a.html`
     - a bullet                 top-level bullets, used only when the slide has no figure/movie
@@ -62,13 +78,13 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pptx.util import Inches, Pt
+from pptx.util import Inches
 
 from figlib import deck
 
 FIG_FRAC = 0.46               # `derivation:` slides: the figure's share of the content width
 DERIV_GAP = Inches(0.3)       # between the figure column and the equations
-FRONT_KEYS = {"author", "out", "root", "logo", "title_logo"}
+FRONT_KEYS = {"author", "out", "root", "logo", "title_logo", "body_pt", "title_pt", "rule", "logo_on", "cache"}
 STARTER = Path(__file__).resolve().parent / "starter"
 
 
@@ -106,7 +122,13 @@ def parse(text: str) -> list[dict]:
     for line in text.splitlines():
         m = re.match(r"^### (S\d+|B\d+) · (.+)$", line)
         if m:
-            cur = {"id": m.group(1), "title": m.group(2).strip(), "bullets": [], "notes": []}
+            md = m.group(2).strip()
+            try:
+                plain = deck.plain(md)
+            except ValueError as e:
+                raise ValueError(f"{m.group(1)}: {e}") from None
+            # "title" is the plain text (slide name, notes); "title_md" keeps the *...* markup
+            cur = {"id": m.group(1), "title": plain, "title_md": md, "bullets": [], "notes": []}
             slides.append(cur)
             in_notes = False
             continue
@@ -118,21 +140,28 @@ def parse(text: str) -> list[dict]:
             in_notes = True
         elif line.startswith("- "):
             cur["bullets"].append(line[2:].strip())
-        elif (k := re.match(r"^build:\s*(.+)$", line)):
-            cur.setdefault("builds", []).append(("fig", k.group(1).strip()))
+        elif (k := re.match(r"^(\+?)build:\s*(.+)$", line)):
+            cur.setdefault("builds", []).append(("fig", k.group(2).strip(), bool(k.group(1))))
+        elif (k := re.match(r"^(\+?)eqpart:\s*(.+)$", line)):
+            cur.setdefault("eqparts", []).append(k.group(2).strip())
+            if "figure" in cur:
+                cur.setdefault("builds", []).append(("ep", len(cur["eqparts"]) - 1, bool(k.group(1))))
+        elif (k := re.match(r"^(\+?)dim:\s*([0-9, ]+)$", line)):
+            idx = [int(x) for x in k.group(2).replace(" ", "").split(",") if x]
+            cur.setdefault("builds", []).append(("dim", idx, bool(k.group(1))))
         elif (k := re.match(r"^equation:\s*(.+?)(?:\s+@x=([0-9.]+))?\s*$", line)):
             if "equation" in cur:
                 raise ValueError(f"{cur['id']}: one `equation:` per slide")
             cur["equation"] = k.group(1).strip()
             cur["equation_x"] = float(k.group(2)) if k.group(2) else None
             if "figure" in cur:
-                cur.setdefault("builds", []).append(("eq", cur["equation"]))
+                cur.setdefault("builds", []).append(("eq", cur["equation"], False))
         elif (k := re.match(r"^derivation:\s*(.+)$", line)):
             parts = [x.strip() for x in k.group(1).split(" >> ")]
             cur.setdefault("derivation", []).append(parts)
             li = len(cur["derivation"]) - 1
             for pi in range(len(parts)):
-                cur.setdefault("builds", []).append(("deq", (li, pi)))
+                cur.setdefault("builds", []).append(("deq", (li, pi), False))
         elif (k := re.match(r"^movie:\s*(.+)$", line)):
             cur.setdefault("movies", []).append([x.strip() for x in k.group(1).split("|")])
         elif (k := re.match(r"^title_width:\s*([0-9.]+)$", line)):
@@ -141,6 +170,10 @@ def parse(text: str) -> list[dict]:
             cur["animation"] = k.group(1).strip()
         elif (k := re.match(r"^tag:\s*(.+)$", line)):
             cur["tag"] = k.group(1).strip()
+        elif re.match(r"^title:\s*none\s*$", line):
+            cur["no_title"] = True
+        elif (k := re.match(r"^credit:\s*(.+)$", line)):
+            cur["credit"] = k.group(1).strip()
         elif (k := re.match(r"^(section|figure|side):\s*(.+)$", line)):
             cur[k.group(1)] = k.group(2).strip()
     return slides
@@ -160,34 +193,39 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
     out = Path(out) if out is not None else here / meta["out"] if "out" in meta else outline.with_suffix(".pptx")
     if handout and not explicit_out:
         out = out.with_name(out.stem + "_handout.pptx")
-    cache = Path(cache_dir) if cache_dir is not None else out.parent / "_generated"
+    cache = Path(cache_dir) if cache_dir is not None else (here / meta["cache"]).resolve() if "cache" in meta \
+        else out.parent / "_generated"
     author = author if author is not None else meta.get("author", "")
     missing, stacked = [], []
     if theme is None:
         logos = {k: root / meta[k] for k in ("logo", "title_logo") if k in meta}
         missing += [(k, meta[k]) for k, p in logos.items() if not p.exists()]   # slot shows; build fails
-        theme = deck.Theme(**logos)
+        opts = {k: int(meta[k]) for k in ("body_pt", "title_pt") if k in meta}
+        opts.update({k: meta[k] for k in ("rule", "logo_on") if k in meta})
+        theme = deck.Theme(**logos, **opts)
 
     slides = parse(body)
     prs = deck.new_presentation()
     for s in slides:
+        try:
+            _check_slide(s)
+        except ValueError as e:
+            raise ValueError(f"{s['id']}: {e}") from None
         notes = "\n".join(s["notes"]).strip()
         if s.get("section") == "title":
-            slide = deck.title_slide(prs, theme, s["title"], author, name=s["id"])
+            slide = deck.title_slide(prs, theme, s["title_md"], author, name=s["id"])
         else:
             footer = str(len(prs.slides) + 1)
-            slide, box = deck.content_slide(prs, theme, s["title"], footer,
-                                            name=f"{s['id']} — {s['title']}")
-            if "title_width" in s:
-                next(sh for sh in slide.shapes if sh.has_text_frame and sh.text_frame.text == s["title"]
-                     ).width = Inches(s["title_width"])
+            slide, box = deck.content_slide(prs, theme, s["title_md"], footer,
+                                            name=f"{s['id']} — {s['title']}",
+                                            show_title=not s.get("no_title"))
+            if "title_width" in s and not s.get("no_title"):
+                next(sh for sh in slide.shapes if sh.name == deck.TITLE_NAME).width = Inches(s["title_width"])
             if "tag" in s:
-                left, top, w, h = box
-                tw, th = Inches(2.6), Inches(0.5)
-                tb = deck._text(slide, (left + w - tw, top, tw, th), s["tag"], pt=18, color=theme.ink,
-                                font=theme.font, align=deck.PP_ALIGN.CENTER, anchor=deck.MSO_ANCHOR.MIDDLE)
-                tb.line.color.rgb, tb.line.width = deck._rgb(theme.ink), Pt(1.25)
-                box = (left, top + th + Inches(0.1), w, h - th - Inches(0.1))
+                tb = deck.tag(slide, theme, s["tag"])
+                if s.get("no_title"):           # no title row to sit above: keep the figure below the tag
+                    top = tb.top + tb.height + Inches(0.1)
+                    box = (box[0], top, box[2], box[1] + box[3] - top)
             if "movies" in s:
                 # Equal columns, one per movie (+ one for `side:`); each label sits above its movie
                 # in ink at body size: it names the condition compared, so it is content, not caption.
@@ -199,9 +237,8 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                 for j, (label, path, poster) in enumerate(cols):
                     x = left + j * (cw + gap)
                     if label:
-                        deck._text(slide, (x, top, cw, lab_h), label, pt=theme.body_pt,
-                                   bold=True, color=theme.ink, font=theme.font,
-                                   align=deck.PP_ALIGN.CENTER)
+                        deck.text(slide, (x, top, cw, lab_h), label, theme, bold=True,
+                                  align=deck.PP_ALIGN.CENTER)
                     cell = (x, top + lab_h, cw, h - lab_h)
                     src = root / path
                     if not src.exists() or (poster and not (root / poster).exists()):
@@ -211,6 +248,8 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                     else:
                         deck.add_figure(slide, src, cell, cache)
             elif "animation" in s:
+                if "eqparts" in s:          # an equation strip above the animation, with the slide
+                    _, box = deck.add_equation_strip(slide, s["eqparts"], box, cache)
                 man_path = root / s["animation"]
                 man = json.loads(man_path.read_text())
 
@@ -250,6 +289,9 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                     raise ValueError(f"{s['id']}: `equation:` and `derivation:` on one slide")
                 if "equation" in s:
                     eq, box = deck.add_equation(slide, s["equation"], box, cache)
+                eps = []
+                if "eqparts" in s:
+                    eps, box = deck.add_equation_strip(slide, s["eqparts"], box, cache)
                 if "derivation" in s:
                     left, top, w, h = box
                     fw = int(w * FIG_FRAC)
@@ -266,19 +308,34 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                         eq.left = int(min(max(x, eq_box[0]), eq_box[0] + eq_box[2] - eq.width))
                 else:
                     missing.append((s["id"], s["figure"]))
-                layers = []
-                for kind, b in s.get("builds", []):
+                clicks = []         # one list of shapes per click; a `+` line joins the previous click
+                for kind, b, join in s.get("builds", []):
                     if kind == "eq":
-                        layers.append(eq)
+                        shapes = [eq]
                     elif kind == "deq":
-                        layers.append(deqs[b[0]][b[1]])
+                        shapes = [deqs[b[0]][b[1]]]
+                    elif kind == "ep":
+                        shapes = [eps[b]]
+                    elif kind == "dim":
+                        shapes = [deck.veil(slide, [eps[i] for i in run]) for run in _runs_of(b)]
                     elif (root / b).exists():
-                        layers.append(deck.add_figure(slide, root / b, box, cache))
+                        shapes = [deck.add_figure(slide, root / b, box, cache)]
                     else:
                         missing.append((s["id"], b))
-                deck.build_on_click(slide, layers, dur_ms=100)
+                        continue
+                    if join and clicks:
+                        clicks[-1].extend(shapes)
+                    else:
+                        clicks.append(shapes)
+                if all(len(c) == 1 for c in clicks):
+                    deck.build_on_click(slide, [c[0] for c in clicks], dur_ms=100)
+                else:               # several fades on one click
+                    deck.animate(slide, [[[("in", shp, 100) for shp in c]] for c in clicks],
+                                 slide_w=prs.slide_width, slide_h=prs.slide_height)
             elif s["bullets"]:
                 deck.bullets(slide, box, s["bullets"], theme)
+            if "credit" in s:
+                deck.credit(slide, theme, s["credit"])
         deck.set_notes(slide, f"{s['id']} — {s['title']}\n\n{notes}")
 
     deck.require_clean(prs)
@@ -289,6 +346,31 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
     return Report(out=out, main=n_main, backup=len(slides) - n_main, missing=missing,
                   drafts=[s["id"] for s in slides if "[DRAFT]" in "\n".join(s["notes"])], stacked=stacked,
                   near_wrap=near)
+
+
+def _check_slide(s: dict) -> None:
+    """Raise on what would otherwise fail deep in the build, or be dropped silently."""
+    for text in s["bullets"] + [s.get("tag", ""), s.get("credit", "")] + [m[0] for m in s.get("movies", [])]:
+        deck.runs(text)                                  # an unclosed * or a ** raises here
+    if "eqparts" in s and "figure" not in s and "animation" not in s:
+        raise ValueError("`eqpart:` needs a `figure:` or `animation:` on the slide")
+    n = len(s.get("eqparts", []))
+    for kind, b, _ in s.get("builds", []):
+        if kind == "dim" and any(not 0 <= i < n for i in b):
+            raise ValueError(f"`dim:` {b} names a piece outside the {n} `eqpart:` lines (0-based)")
+    if "equation" in s and "eqparts" in s:
+        raise ValueError("`equation:` and `eqpart:` on one slide")
+
+
+def _runs_of(idx: list[int]) -> list[list[int]]:
+    """[1, 2, 4] -> [[1, 2], [4]]: one veil per contiguous run of equation pieces."""
+    runs: list[list[int]] = []
+    for i in sorted(idx):
+        if runs and i == runs[-1][-1] + 1:
+            runs[-1].append(i)
+        else:
+            runs.append([i])
+    return runs
 
 
 def starter(dest: Path) -> Path:

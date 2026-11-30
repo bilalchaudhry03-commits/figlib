@@ -180,3 +180,42 @@ def test_powerpoint_failure_falls_back_to_libreoffice_only_when_automatic(tmp_pa
     monkeypatch.setattr(render, "pick_engine", lambda soffice=None: "powerpoint")
     with pytest.raises(RuntimeError, match="automation"):             # nothing to fall back to
         render.render(deck_path)
+
+
+def test_parse_and_keep_slides(tmp_path):
+    from pptx import Presentation
+    assert render.parse_slides("2,6-8, 6") == [2, 6, 7, 8]
+    deck = _deck(tmp_path)
+    render.keep_slides(deck, [2])
+    prs = Presentation(deck)
+    assert len(prs.slides) == 1
+    assert "builds" in prs.slides[0]._element.find(".//{http://schemas.openxmlformats.org/presentationml/2006/main}cSld").get("name")
+    with pytest.raises(ValueError, match="not in"):
+        render.keep_slides(deck, [5])
+
+
+def test_render_selected_slides_keeps_deck_numbers(tmp_path, monkeypatch):
+    pytest.importorskip("pypdfium2")
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+    from pptx import Presentation
+    monkeypatch.setattr(render, "pick_engine", lambda soffice=None: "powerpoint")
+
+    def fake_pdf(deck):                     # one page per slide left in the copy
+        n = len(Presentation(deck).slides)
+        with PdfPages(deck.with_suffix(".pdf")) as pdf:
+            for _ in range(n):
+                fig = plt.figure(figsize=(4, 2.25))
+                pdf.savefig(fig)
+                plt.close(fig)
+        return deck.with_suffix(".pdf")
+    monkeypatch.setattr(render, "_pdf_powerpoint", fake_pdf)
+    d = _deck(tmp_path)
+    full = render.render(d)
+    assert [p.name for p in full.pngs] == ["slide-01.png", "slide-02.png"]
+    part = render.render(d, slides=[2])
+    assert [p.name for p in part.pngs] == ["slide-02.png"] and part.slides == [2] and part.stacked == [2]
+    assert part.contact.name == "contact_slides-2.png" and part.pdf.name == "talk_slides-2.pdf"
+    assert (full.contact.parent / "slide-01.png").exists()            # the rest of the full render stays

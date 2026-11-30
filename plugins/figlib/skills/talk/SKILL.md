@@ -56,7 +56,10 @@ What to say.
 ```
 
 `### S01 · …` main slides, `### B01 · …` backup (a heading without an id is not a slide). Other key
-lines: `build:`, `equation:`, `derivation:`, `movie:`, `tag:`, `animation:`. Their syntax is the
+lines: `build:`, `equation:`, `eqpart:`, `dim:`, `derivation:`, `movie:`, `tag:`, `credit:`,
+`animation:` (a leading `+` joins the previous click), `title: none` (no printed title: the figure grows
+into the space; keep the heading, it still names the slide, and say the title instead). `*...*` in a title or bullet is italic: write
+species names that way (`*X. laevis*`, `*E. coli*`). Their syntax is the
 module docstring, the one reference: `python -c "import figlib.outline as o; help(o)"`. Paths are
 relative to the outline, or to `root:` in the front matter.
 
@@ -65,7 +68,11 @@ relative to the outline, or to `root:` in the front matter.
 ```bash
 python -m figlib.outline talk.md       # build; exits 1 and lists any MISSING figure
 python -m figlib.render talk.pptx      # talk_render/contact.png + slide-NN.png
+python -m figlib.render talk.pptx --slides 4,7   # only the slides you changed: seconds, not minutes
 ```
+
+After the first full render, re-render only the slides you changed (`--slides`): their PNGs replace
+those in `talk_render/` and get their own contact sheet (`contact_slides-4-7.png`).
 
 1. Build. A MISSING line is a figure you still owe; make it or remove the line. A NEAR-WRAP line is
    text within 1% of wrapping, where the render can disagree with PowerPoint: shorten it (preferred),
@@ -121,14 +128,23 @@ they choose what to change.
 - Panel-by-panel builds: group the HTML figure into `<g id="L1">`, `L2`, … with a `<rect id="bg">`,
   then `python -m figlib.layers build figs/fig.html L1 L2 L3`, and in the outline
   `figure: figs/fig_L1.svg` followed by `build:` lines for L2, L3.
-- Motion: `python -m figlib.layers anim figs/fig.html` (the figure defines `window.ANIM` and
-  `window.ANIM_STATE`; see `python -c "import figlib.layers as m; help(m)"`), then `animation:` in the
-  outline. Look at `figs/<stem>_preview/` to check each click.
+- Motion: `python -m figlib.layers anim figs/fig.html` (the figure defines `window.ANIM`; see
+  `python -c "import figlib.layers as m; help(m)"`), then `animation:` in the outline. Look at
+  `figs/<stem>_preview/` to check each click: the previews are worked out from the steps, as
+  PowerPoint will play them. A warning that `ANIM_STATE` disagrees means the figure's own idea of a
+  click differs from the steps; compare `<k>.png` with `<k>_state.png` and fix the steps.
+- A static picture from an HTML figure: `python -m figlib.export_svg` (preferred), or
+  `python -m figlib.export_png fig.html fig.png` (3x) where an SVG won't do.
 
 ## Rules
 
 - Never edit the `.pptx`. If the user has edited the .pptx by hand, ask before rebuilding (it will
-  overwrite their edits) and carry their changes into the outline first.
+  overwrite their edits) and carry their changes into the outline first:
+  `python -m figlib.deck diff talk.pptx their_copy.pptx` lists what they changed (titles with italics,
+  added/deleted slides and text boxes, replaced or moved pictures, click counts, notes). Keep a copy of
+  each deck you hand over, so there is a "built" side to diff against. A `no-fallback` line means their
+  PowerPoint dropped the SVG pictures' PNG fallbacks: renders of THEIR file draw those blank, so render
+  the rebuilt deck, not theirs.
 - Don't renumber slide ids when reordering; they are labels, and the footer numbers come from order.
 - Keep the deck building at every step; a build that exits 1 is not a deck to hand over.
 - When handing over: the .pptx path, the contact sheet, slides with clicks/animations to check in

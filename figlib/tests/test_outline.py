@@ -61,7 +61,7 @@ def test_parse_needs_an_id_and_keeps_notes_verbatim():
     slides = outline.parse(outline.front_matter(OUTLINE)[1])
     assert [s["id"] for s in slides] == ["S01", "S02", "S03", "B01"]
     s02 = slides[1]
-    assert s02["builds"] == [("fig", "fig_L2.svg")] and s02["bullets"] == []
+    assert s02["builds"] == [("fig", "fig_L2.svg", False)] and s02["bullets"] == []
     assert "- this dash line is a note, not a bullet" in s02["notes"]
     assert slides[2]["bullets"] == ["one", "two"]
 
@@ -70,7 +70,7 @@ def test_equation_after_figure_is_a_click_and_derivation_splits():
     s = outline.parse("### S01 · T\nfigure: f.svg\nequation: a = b @x=0.25\n"
                       "derivation: x >> = y\n")[0]
     assert s["equation"] == "a = b" and s["equation_x"] == 0.25
-    assert s["builds"] == [("eq", "a = b"), ("deq", (0, 0)), ("deq", (0, 1))]
+    assert s["builds"] == [("eq", "a = b", False), ("deq", (0, 0), False), ("deq", (0, 1), False)]
     with pytest.raises(ValueError, match="one `equation:`"):
         outline.parse("### S01 · T\nequation: a\nequation: b\n")
 
@@ -143,3 +143,88 @@ def test_build_reports_near_wrap_titles(tmp_path):
                   encoding="utf-8")
     r = outline.build(md)
     assert [sid for sid, _, _ in r.near_wrap] == ["S01"]
+
+
+GENERALS_KEYS = """---
+body_pt: 26
+---
+### S01 · Import in *X. laevis* eggs
+eqpart: a
+eqpart: + b
+eqpart: - c
+figure: fig.svg
+build: fig_L2.svg
++eqpart: + d
+dim: 1,2
+credit: Credit: A. *Person*
+tag: Expected result
+notes:
+n
+"""
+
+
+def test_parse_joins_eqparts_dims_and_keeps_plain_title():
+    s = outline.parse(outline.front_matter(GENERALS_KEYS)[1])[0]
+    assert s["title"] == "Import in X. laevis eggs" and s["title_md"] == "Import in *X. laevis* eggs"
+    assert s["eqparts"] == ["a", "+ b", "- c", "+ d"]
+    assert s["builds"] == [("fig", "fig_L2.svg", False), ("ep", 3, True), ("dim", [1, 2], False)]
+    assert s["credit"] == "Credit: A. *Person*" and s["tag"] == "Expected result"
+    with pytest.raises(ValueError, match="S01: unclosed"):
+        outline.parse("### S01 · An *open title\n")
+
+
+def test_generals_keys_build(tmp_path):
+    r = outline.build(_write(tmp_path, GENERALS_KEYS.replace("---\nbody", "---\nroot: assets\nbody")))
+    assert r.missing == []
+    slide = Presentation(r.out).slides[0]
+    title = next(sh for sh in slide.shapes if sh.name == "figlib-title")
+    assert [(x.text, bool(x.font.italic)) for x in title.text_frame.paragraphs[0].runs] == \
+        [("Import in ", False), ("X. laevis", True), (" eggs", False)]
+    assert slide._element.find(".//" + "{http://schemas.openxmlformats.org/presentationml/2006/main}cSld"
+                               ).get("name") == "S01 — Import in X. laevis eggs"
+    names = [sh.name for sh in slide.shapes]
+    assert names.count("figlib-veil") == 1 and "figlib-credit" in names and "figlib-tag" in names
+    xml = slide._element.xml
+    # click 1: the layer and piece d together; click 2: the veil over pieces 1-2
+    assert xml.count('nodeType="clickEffect"') == 2 and xml.count('presetClass="entr"') == 3
+    credit = next(sh for sh in slide.shapes if sh.name == "figlib-credit")
+    assert credit.top + credit.height == 6858000 - 457200          # stands on the footer rule
+
+
+def test_equation_and_eqpart_refuse_to_share(tmp_path):
+    with pytest.raises(ValueError, match="S01: `equation:` and `eqpart:`"):
+        outline.build(_write(tmp_path, "### S01 · T\nfigure: fig.svg\nequation: a\neqpart: b\n"))
+
+
+@pytest.mark.parametrize("body, msg", [
+    ("- an *open bullet\n", "S01: unclosed"),
+    ("- a **bold** bullet\n", "S01: \\*\\* in"),
+    ("eqpart: a\n- one\n", "S01: `eqpart:` needs"),
+    ("eqpart: a\nfigure: fig.svg\ndim: 3\n", "S01: `dim:` \\[3\\]"),
+])
+def test_slide_errors_name_the_slide(tmp_path, body, msg):
+    with pytest.raises(ValueError, match=msg):
+        outline.build(_write(tmp_path, "### S01 · T\n" + body))
+
+
+def test_title_none_hides_the_title_and_grows_the_figure(tmp_path):
+    md = _write(tmp_path, "---\nroot: assets\n---\n### S01 · Shown\nfigure: fig.svg\n"
+                          "### S02 · Said, *not* shown\ntitle: none\nfigure: fig.svg\n"
+                          "### S03 · Tagged\ntitle: none\ntag: Expected result\nfigure: fig.svg\n")
+    shown, hidden, tagged = Presentation(outline.build(md).out).slides
+    pic = lambda s: next(sh for sh in s.shapes if sh.shape_type == 13)     # noqa: E731
+    assert not any(sh.name == "figlib-title" for sh in hidden.shapes)
+    assert hidden._element.find("{http://schemas.openxmlformats.org/presentationml/2006/main}cSld"
+                                ).get("name") == "S02 — Said, not shown"
+    assert "S02 — Said, not shown" in hidden.notes_slide.notes_text_frame.text
+    assert pic(hidden).height > pic(shown).height and pic(hidden).top < pic(shown).top
+    tag = next(sh for sh in tagged.shapes if sh.name == "figlib-tag")
+    assert pic(tagged).top >= tag.top + tag.height
+
+
+def test_theme_front_matter(tmp_path):
+    md = _write(tmp_path, "---\nbody_pt: 28\nrule: band\n---\n### S01 · T\n- one\n")
+    slide = Presentation(outline.build(md).out).slides[0]
+    sizes = {r.font.size.pt for sh in slide.shapes if sh.has_text_frame
+             for p in sh.text_frame.paragraphs for r in p.runs if r.text.startswith("•")}
+    assert sizes == {28}

@@ -4,7 +4,7 @@ import zipfile
 
 import pytest
 from PIL import Image
-from pptx.util import Inches, Pt
+from pptx.util import Emu, Inches, Pt
 
 from figlib import deck
 
@@ -299,3 +299,123 @@ def test_near_wraps_flags_only_lines_at_the_edge():
         deck._text(s, (box[0], box[1], Pt(w / ratio), Inches(1)), title + " x", pt=30, color="000000", bold=True)
     hits = deck.near_wraps(prs)
     assert len(hits) == 1 and hits[0][0] == 0 and abs(hits[0][2] - 0.995) < 0.002
+
+
+# --------------------------------------------------------------------------- italic runs, text, diff
+
+def test_runs_parse_italics_escapes_and_refuse_an_open_star():
+    assert deck.runs("in *X. laevis* eggs") == [("in ", False), ("X. laevis", True), (" eggs", False)]
+    assert deck.runs(r"p \* q") == [("p * q", False)]
+    assert deck.plain("*E. coli* proteins") == "E. coli proteins"
+    with pytest.raises(ValueError, match="unclosed"):
+        deck.runs("a * b")
+    with pytest.raises(ValueError, match="bold"):
+        deck.runs("**bold**")
+
+
+def test_title_italic_runs_and_plain_slide_name():
+    prs = deck.new_presentation()
+    s, _ = deck.content_slide(prs, deck.Theme(), "Import in *X. laevis* eggs")
+    title = next(sh for sh in s.shapes if sh.name == deck.TITLE_NAME)
+    assert [(r.text, r.font.italic) for r in title.text_frame.paragraphs[0].runs] == \
+        [("Import in ", None), ("X. laevis", True), (" eggs", None)]
+    assert s._element.find(deck.qn("p:cSld")).get("name") == "Import in X. laevis eggs"
+    assert deck.lint_deck(prs) == []
+
+
+def test_untitled_slide_box_starts_at_the_margin():
+    prs = deck.new_presentation()
+    _, titled = deck.content_slide(prs, deck.Theme(), "T")
+    s, box = deck.content_slide(prs, deck.Theme(), "Named *only*", show_title=False)
+    assert box[1] == Inches(0.5) and box[1] + box[3] == titled[1] + titled[3]
+    assert not any(sh.has_text_frame and sh.text_frame.text for sh in s.shapes)
+    assert s._element.find(deck.qn("p:cSld")).get("name") == "Named only"
+
+
+def test_text_tag_credit_are_body_ink_and_lint_clean():
+    theme = deck.Theme()
+    prs, s, box = _deck_with_content(theme)
+    tb = deck.text(s, box, ["one *two*"], theme)
+    assert tb.text_frame.paragraphs[0].runs[0].font.size == Pt(theme.body_pt)
+    with pytest.raises(ValueError, match="below"):
+        deck.text(s, box, "a caption", theme, pt=12)
+    tag, credit = deck.tag(s, theme, "Expected result"), deck.credit(s, theme, "Credit: A. Person")
+    assert tag.top < Inches(0.5) and credit.top + credit.height == deck.SLIDE_H - Inches(0.5)
+    assert deck.lint_deck(prs) == []
+
+
+def test_animate_without_clicks_writes_no_timing(svg_file, tmp_path):
+    prs, s, box = _deck_with_content(deck.Theme())
+    pic = deck.add_figure(s, svg_file, box, tmp_path / "cache")
+    deck.animate(s, [], slide_w=prs.slide_width, slide_h=prs.slide_height)
+    assert s._element.find(deck.qn("p:timing")) is None
+    with pytest.raises(ValueError, match="no play effect"):
+        deck.animate(s, [], slide_w=prs.slide_width, slide_h=prs.slide_height, loop=[pic])
+
+
+def test_veil_is_translucent_white_without_a_theme_shadow(svg_file, tmp_path):
+    prs, s, box = _deck_with_content(deck.Theme())
+    pics = [deck.add_figure(s, svg_file, (box[0] + i * Inches(2), box[1], Inches(1.5), Inches(1)),
+                            tmp_path / "cache") for i in range(2)]
+    v = deck.veil(s, pics)
+    assert v.left < pics[0].left and v.left + v.width > pics[1].left + pics[1].width
+    assert v._element.find(deck.qn("p:style")) is None
+    assert 'alpha val="70000"' in v._element.xml
+
+
+def test_near_wraps_measures_italic_runs_in_the_italic_face():
+    reg, it = deck._measure(False, False), deck._measure(False, True)
+    assert it("X. laevis", 30) != reg("X. laevis", 30)
+    prs = deck.new_presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[6])
+    deck._text(s, (0, 0, Inches(3), Inches(1)), "eggs of *X. laevis*", pt=30, color=deck.INK, markup=True)
+    (_, _, ratio), = deck.near_wraps(prs, tol=10)        # every break decision reported
+    assert ratio == round((reg("eggs of ", 30) + it("X. laevis", 30)) / Emu(Inches(3)).pt, 4)
+
+
+def _diff_pair(tmp_path, svg_file):
+    """A built deck and an 'edited' copy, changed the ways PowerPoint users change them."""
+    from pptx import Presentation
+    theme = deck.Theme()
+    prs = deck.new_presentation()
+    for k in range(3):
+        s, box = deck.content_slide(prs, theme, f"Slide {k}", str(k + 1), name=f"S0{k} — Slide {k}")
+        pics = [deck.add_figure(s, svg_file, box, tmp_path / "cache") for _ in range(2)]
+        deck.build_on_click(s, pics[1:])
+        deck.set_notes(s, f"note {k}\nsecond line")
+    built = tmp_path / "built.pptx"
+    prs.save(built)
+    ed = Presentation(built)
+    s0, s1, s2 = ed.slides
+    t = next(sh for sh in s0.shapes if sh.name == deck.TITLE_NAME)
+    t.top, t.height = t.top + Inches(0.25), Inches(0.6)                    # autofit: ignored
+    t.text_frame.paragraphs[0].runs[0].text = "Slide in "
+    r = t.text_frame.paragraphs[0].add_run()
+    r.text, r.font.italic = "E. coli", True
+    deck._text(s0, (Inches(0.1), Inches(6.6), Inches(2), Inches(0.4)), "Credit: X", pt=18, color=deck.INK)
+    pic = [sh for sh in s1.shapes if sh.shape_type == 13][0]
+    pic.left += Inches(1)                                                  # moved
+    blip = pic._element.find(".//" + deck.qn("a:blip"))
+    del blip.attrib[deck.qn("r:embed")]                                    # PNG fallback dropped on save
+    s1._element.remove(s1._element.find(deck.qn("p:timing")))             # build removed
+    s1.notes_slide.notes_text_frame.text = "note 1\nchanged line"
+    ids = ed.slides._sldIdLst
+    ed.part.drop_rel(ids[2].rId)
+    ids.remove(ids[2])                                                     # slide deleted
+    edited = tmp_path / "edited.pptx"
+    ed.save(edited)
+    return built, edited
+
+
+def test_diff_reports_hand_edits_and_ignores_title_geometry(tmp_path, svg_file):
+    built, edited = _diff_pair(tmp_path, svg_file)
+    ch = deck.diff(built, edited)
+    kinds = {(c.slide.split()[0], c.kind) for c in ch}
+    assert kinds == {("built", "deleted-slide"), ("(deck)", "no-fallback"), ("1", "title"), ("1", "text+"),
+                     ("2", "moved"), ("2", "clicks"), ("2", "notes")}
+    title = next(c for c in ch if c.kind == "title")
+    assert title.detail == "'Slide 0' -> 'Slide in *E. coli*'"
+    notes = next(c for c in ch if c.kind == "notes")
+    assert notes.detail == "-second line\n+changed line"
+    assert deck.diff(built, built) == []
+    assert "no differences" in deck.format_diff([])

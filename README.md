@@ -27,13 +27,14 @@ below), `scientific-figure-design` (schematics that read in 30 seconds) and `exp
 
 | | what it's for | |
 |---|---|---|
-| `outline`, `render` | a talk written as a Markdown outline, built into a `.pptx`, rendered to slide images | `python -m figlib.outline talk.md` |
+| `outline`, `render` | a talk written as a Markdown outline, built into a `.pptx`, rendered to slide images (all, or `--slides 4,7`) | `python -m figlib.outline talk.md` |
 | `figcheck` | lint a matplotlib figure: overlapping or off-canvas text, type too small on a slide, **data an axis limit silently hid** | `figcheck.require(fig)` |
-| `check_layout`, `export_svg` | the same checks for HTML+SVG schematics, and an SVG export that opens correctly in PowerPoint and Illustrator | `python -m figlib.export_svg fig.html fig.svg` |
+| `check_layout`, `export_svg`, `export_png` | the same checks for HTML+SVG schematics (plus **copies that were never placed** and leader lines through artwork), and SVG/PNG exports that open correctly in PowerPoint and Illustrator | `python -m figlib.export_svg fig.html fig.svg` |
 | `silhouette` | protein outlines from structures (AlphaFold DB by UniProt ID, or your .cif) at true relative size; complexes as grouped shapes, rings with open channels | `python -m figlib.silhouette P52292 --svg x.svg` |
 | `layers` | click-by-click builds and animations from an HTML figure | `python -m figlib.layers build fig.html L1 L2` |
 | `palette` | colours that stay distinct for colour-blind viewers, and a validator for your own | `palette.validate([...])` |
-| `deck` | the `.pptx` building blocks the outline uses (SVG figures, equations, movies, animation) | |
+| `deck` | the `.pptx` building blocks the outline uses (SVG figures, equations, movies, animation), and a diff of hand edits made in PowerPoint | `python -m figlib.deck diff built.pptx edited.pptx` |
+| `jslib` | JavaScript helpers for HTML figures: counted scatter placement, flat grey organelles | `python -m figlib.jslib figs/` |
 | `anim`, `scene`, `clip` | movies and explainer videos | |
 
 Each module's docstring is its manual: `python -c "import figlib.silhouette as m; help(m)"`.
@@ -75,8 +76,8 @@ schematic); both pass the checks as they are.
 Python 3.10+ and git:
 
 ```bash
-pip install "figlib[all] @ git+https://github.com/bilalchaudhry03-commits/figlib.git@v0.5.0"     # everything
-pip install "figlib @ git+https://github.com/bilalchaudhry03-commits/figlib.git@v0.5.0"          # matplotlib linter + palette only
+pip install "figlib[all] @ git+https://github.com/bilalchaudhry03-commits/figlib.git@v0.6.0"     # everything
+pip install "figlib @ git+https://github.com/bilalchaudhry03-commits/figlib.git@v0.6.0"          # matplotlib linter + palette only
 python -m playwright install chromium                                                           # once, for the HTML tools
 ```
 
