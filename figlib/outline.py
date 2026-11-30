@@ -190,7 +190,7 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
     meta, body = front_matter(outline.read_text(encoding="utf-8-sig"))   # -sig: Windows editors may add a BOM
     here = outline.parent
     root = Path(root) if root is not None else (here / meta["root"]).resolve() if "root" in meta else here
-    out = Path(out) if out is not None else here / meta["out"] if "out" in meta else outline.with_suffix(".pptx")
+    out = Path(out) if out is not None else (here / meta["out"]).resolve() if "out" in meta else outline.with_suffix(".pptx")
     if handout and not explicit_out:
         out = out.with_name(out.stem + "_handout.pptx")
     cache = Path(cache_dir) if cache_dir is not None else (here / meta["cache"]).resolve() if "cache" in meta \
