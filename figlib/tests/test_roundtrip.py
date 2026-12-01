@@ -70,7 +70,7 @@ def _build(tmp_path, text=TALK):
     src = tmp_path / "src"
     _assets(src)
     md = src / "talk.md"
-    md.write_text(text, encoding="utf-8")
+    md.write_bytes(text.encode("utf-8"))        # LF on every OS (write_text gives CRLF on Windows)
     r = outline.build(md)
     assert r.missing == []
     return md, r.out
@@ -227,7 +227,7 @@ def test_apply_edits_titles_notes_credit_and_reports_the_rest(tmp_path):
         "- three\n", "- three\nnotes:\nNew notes.\nTwo lines.\n").replace(
         "figure: figs/a.svg\nnotes:\nSay the title.", "figure: figs/a.svg\ncredit: Credit: B. Other\nnotes:\n"
                                                        "Say the title.")
-    assert md.read_text(encoding="utf-8") == expected
+    assert md.read_bytes().decode("utf-8") == expected
     kinds = {(e.slide, e.kind) for e in skipped}
     assert kinds == {("S05", "deleted-slide"), ("S02", "text+"), ("S02", "moved"), ("S04", "replaced")}
     assert "### S05 ·" in md.read_text(encoding="utf-8")                      # never deleted
