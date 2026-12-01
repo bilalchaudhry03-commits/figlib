@@ -19,7 +19,8 @@ outline already has the edited value, so running twice changes nothing.
 
 Everything else is reported, never applied, with what to do: deleted slides (the outline's block is
 never deleted automatically), added slides, pictures added, deleted, replaced in place or moved, other
-text boxes, click changes.
+text boxes, click changes. A slide whose id two slides carry (a slide duplicated in PowerPoint keeps
+its name) is reported, not applied: which copy holds the edit can't be told.
 """
 
 from __future__ import annotations
@@ -65,8 +66,15 @@ def _id_of(label: str) -> str | None:
     return m.group(1) if m else None
 
 
-def _by_id(prs) -> dict:
-    return {sid: s for s in prs.slides if (sid := slide_id(s._element.find(qn("p:cSld")).get("name")))}
+def _by_id(prs) -> tuple[dict, set]:
+    """{id: slide}, and the ids more than one slide carries (PowerPoint's Duplicate Slide keeps the name)."""
+    out, twice = {}, set()
+    for s in prs.slides:
+        if sid := slide_id(s._element.find(qn("p:cSld")).get("name")):
+            if sid in out:
+                twice.add(sid)
+            out[sid] = s
+    return out, twice
 
 
 def _title(slide) -> str:
@@ -108,7 +116,7 @@ def apply(built, edited, outline, *, dry_run: bool = False) -> tuple[list[Edit],
     nothing applies."""
     outline = Path(outline)
     changes = deck.diff(built, edited)
-    a_ids, b_ids = _by_id(Presentation(str(built))), _by_id(Presentation(str(edited)))
+    (a_ids, a_twice), (b_ids, b_twice) = _by_id(Presentation(str(built))), _by_id(Presentation(str(edited)))
     raw = outline.read_bytes()
     lines = raw.decode("utf-8").splitlines(keepends=True)
     eol = "\r\n" if b"\r\n" in raw else "\n"
@@ -129,9 +137,10 @@ def apply(built, edited, outline, *, dry_run: bool = False) -> tuple[list[Edit],
         where = sid or label
         pa, pb = a_ids.get(sid), b_ids.get(sid)
         blk = blocks.get(sid)
-        if sid is None or pa is None or pb is None or blk is None or sid in dup:
+        if sid is None or pa is None or pb is None or blk is None or sid in dup | a_twice | b_twice:
             why = ("" if label == "(deck)" else "no figlib id in the slide name" if sid is None else
                    f"two `### {sid}` blocks in the outline" if sid in dup else
+                   f"two slides named {sid} in a deck (a duplicated slide?)" if sid in a_twice | b_twice else
                    f"no `### {sid}` block in the outline" if blk is None else "")
             for c in cs:
                 tip = ADVICE.get(c.kind, "make this edit by hand")

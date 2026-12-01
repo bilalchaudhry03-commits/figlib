@@ -128,7 +128,8 @@ def _hand_built(path, svg):
     big = s.shapes.add_picture(str(svg), Inches(1), Inches(2), Inches(6), Inches(3))
     big.crop_left = 0.25                                                    # PowerPoint's crop tool
     s.shapes.add_picture(str(svg), Inches(8), Inches(2), Inches(1), Inches(0.5))
-    s.shapes.add_table(2, 2, Inches(8), Inches(4), Inches(3), Inches(1)).table.cell(0, 0).text = "k"
+    table = s.shapes.add_table(2, 2, Inches(8), Inches(4), Inches(3), Inches(1)).table
+    table.cell(0, 0).text, table.cell(0, 1).text = "k", "a\n- b"           # a cell's line break
     tb = s.shapes.add_textbox(Inches(1), Inches(5.2), Inches(6), Inches(0.5))
     tb.text_frame.text = "a caption"
     tb.text_frame.paragraphs[0].runs[0].font.size = Pt(12)
@@ -152,6 +153,7 @@ def test_hand_built_deck_lists_what_it_cannot_place(tmp_path):
     # the parser must read the outline as if the `> unplaced:` lines weren't there
     bare = "\n".join(ln for ln in text.splitlines() if not ln.startswith("> unplaced"))
     assert text.count("\n> unplaced:") == 4 and outline.parse(text) == outline.parse(bare)
+    assert outline.parse(text)[2]["bullets"] == []
     assert outline.build(r.outline).missing == []
 
 
@@ -185,7 +187,12 @@ def _edit(built, out, tmp_path):
     for text, ital in (("Import into ", False), ("X. laevis ", True), ("oocytes", False)):
         r = p.add_run()
         r.text, r.font.italic = text, ital
-    deck._text(s2, (0, Inches(6.6), Inches(3), Inches(0.4)), "a stray box", pt=18, color=deck.INK)
+    deck._text(s2, (0, Inches(5.6), Inches(3), Inches(0.4)), "a stray box", pt=18, color=deck.INK)
+    cr = next(sh for sh in s2.shapes if sh.name == "figlib-credit")
+    cr.text_frame.paragraphs[0].runs[0].text = "Credit: C. Third"             # credit changed
+    for r in cr.text_frame.paragraphs[0].runs[1:]:
+        r.text = ""
+    s2.notes_slide.notes_text_frame.text = s2.notes_slide.notes_text_frame.text.replace("Line one.", "Line one, now.")
     pic = next(sh for sh in s2.shapes if sh.shape_type == 13)
     pic.left += Inches(1)                                                     # moved
     old = [sh for sh in s4.shapes if sh.shape_type == 13][0]                   # S04: replaced in place
@@ -212,8 +219,10 @@ def test_apply_edits_titles_notes_credit_and_reports_the_rest(tmp_path):
 
     applied, skipped = apply_edits.apply(built, edited, md)
     assert md.with_name("talk.md.bak").read_bytes() == before
-    assert [(e.slide, e.kind) for e in applied] == [("S02", "title"), ("S03", "notes"), ("S04", "credit")]
-    expected = before.decode().replace(
+    assert [(e.slide, e.kind) for e in applied] == [("S02", "title"), ("S02", "notes"), ("S02", "credit"),
+                                                    ("S03", "notes"), ("S04", "credit")]
+    expected = before.decode().replace("Line one.\n", "Line one, now.\n").replace(
+        "credit: Credit: A. *Person*\n", "credit: Credit: C. Third\n").replace(
         "### S02 · Import in *X. laevis* is fast", "### S02 · Import into *X. laevis* oocytes").replace(
         "- three\n", "- three\nnotes:\nNew notes.\nTwo lines.\n").replace(
         "figure: figs/a.svg\nnotes:\nSay the title.", "figure: figs/a.svg\ncredit: Credit: B. Other\nnotes:\n"
@@ -239,4 +248,21 @@ def test_apply_edits_keeps_crlf_and_skips_conflicts(tmp_path):
     out = md.read_bytes()
     assert b"### S02 \xc2\xb7 Changed since the build\r\n" in out
     assert b"credit: Credit: B. Other\r\n" in out and out.count(b"\n") == out.count(b"\r\n")
-    assert {(e.slide, e.kind) for e in applied} == {("S03", "notes"), ("S04", "credit")}
+    assert {(e.slide, e.kind) for e in applied} == {("S02", "notes"), ("S02", "credit"), ("S03", "notes"),
+                                                    ("S04", "credit")}
+    assert b"Line one, now.\r\n" in out and b"credit: Credit: C. Third\r\n" in out
+
+
+def test_apply_edits_skips_an_id_two_slides_carry(tmp_path):
+    md, built = _build(tmp_path)
+    ed = Presentation(str(built))
+    s3 = list(ed.slides)[2]
+    s3.notes_slide.notes_text_frame.text = "edited"
+    copy = ed.slides.add_slide(ed.slide_layouts[6])                          # "Duplicate Slide" keeps the name
+    deck.set_slide_name(copy, s3._element.find(deck.qn("p:cSld")).get("name"))
+    ed.save(tmp_path / "edited.pptx")
+    before = md.read_bytes()
+    applied, skipped = apply_edits.apply(built, tmp_path / "edited.pptx", md)
+    assert applied == [] and md.read_bytes() == before
+    assert {(e.slide, e.kind) for e in skipped} == {("S03", "notes"), ("S03", "added-slide")}
+    assert all("two slides named S03" in e.detail for e in skipped)

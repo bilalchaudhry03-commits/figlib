@@ -355,8 +355,10 @@ def _read_slide(slide, i, sid, prs, media, logos):
             return None
         n += 1
         rel = media.write(got[0], f"{sid.lower()}_{n}", got[1])
-        if got[1] not in BUILDABLE:
-            unplaced.append(f"{rel} is {got[1].upper()}: convert it to SVG or PNG before building")
+        if got[1] not in BUILDABLE:          # not given a figure line: the build would fail on it
+            unplaced.append(f"{rel} {deck._inches(sh)} is {got[1].upper()}: convert it to SVG or PNG and "
+                            "give it a `figure:` line")
+            return None
         crop = sh._element.find(".//" + qn("a:srcRect"))
         if crop is not None and any(int(crop.get(k, 0)) for k in "ltrb"):
             unplaced.append(f"{rel} was cropped in PowerPoint; this is the whole image: crop the file")
@@ -458,10 +460,12 @@ def import_deck(pptx: Path, dest_dir: Path) -> Imported:
     for i, (slide, sid) in enumerate(zip(prs.slides, ids), 1):
         title, keys, notes, unpl, auth = _read_slide(slide, i, sid, prs, media, logos)
         author = author or auth
-        unplaced += [(sid, u) for u in unpl]
         if any(HEADING.match(ln) for ln in notes.splitlines()):
             unplaced.append((sid, "a notes line looks like a slide heading and will start a new slide: edit it"))
+        # one line each: a table cell's own line break would otherwise start a bullet or a key
+        unpl = [" ".join(u.split()) for u in unpl]
         lines = [f"### {sid} · {title}"] + keys + [f"> unplaced: {u}" for u in unpl]
+        unplaced += [(sid, u) for u in unpl]
         if notes:
             lines += ["notes:", notes]
         blocks.append("\n".join(lines))
