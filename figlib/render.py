@@ -2,10 +2,20 @@
 
     python -m figlib.render talk.pptx           # -> talk_render/slide-01.png ..., contact.png, talk.pdf
     python -m figlib.render talk.pptx --slides 2,6-8    # just those: slide-02.png ..., contact_slides-2-6-8.png
+    python -m figlib.render talk.pptx --changed-since _generated/previous.pptx   # only what a rebuild changed
 
 `--slides` renders a copy of the deck with every other slide removed, which is what makes it fast
 (the converter's time goes with the deck's size); slide PNGs keep their numbers in the full deck,
 overwrite only those slides' PNGs, and the PDF and contact sheet are named for the selection.
+
+`--changed-since PREV.pptx` picks that selection itself: the slides `deck.diff` finds changed between
+PREV and the deck (title, text, pictures and movies, positions, clicks) plus added slides. An added or
+deleted slide renumbers every slide after it (new footer, new PNG name), so all of those render too,
+and PNGs past the deck's new end are removed. Slides with no PNG in the output folder yet render as
+well; a missing PREV renders everything. If nothing changed, nothing renders. PREV is normally the
+copy `qa.keep_previous` makes before each outline build. What `diff` can't see doesn't count as a
+change: text formatting (a new `body_pt`), the title box's geometry (`title_width:`), the theme's
+rule, accent or logo, and speaker notes. After changing those, render the whole deck.
 
 The deck is exported to PDF by PowerPoint if it is installed, else by headless LibreOffice, and
 pypdfium2 rasterises the PDF. The engine used is printed (`Report.engine`). FIGLIB_RENDERER=powerpoint
@@ -85,6 +95,8 @@ class Report:
     fonts: list = field(default_factory=list)         # fonts in the PDF
     substituted: list = field(default_factory=list)   # PDF fonts the deck never declared
     fallback: str = ""                                # why an automatic PowerPoint render fell back
+    skipped: list = field(default_factory=list)       # changed_since: slides left as they were rendered
+    note: str = ""                                    # changed_since: why it rendered more, or nothing
 
 
 def find_soffice(explicit: str | None = None) -> list[str]:
@@ -173,6 +185,24 @@ def keep_slides(pptx: Path, keep: list[int]) -> None:
             prs.part.drop_rel(sid.rId)
             ids.remove(sid)
     prs.save(pptx)
+
+
+def changed_slides(prev: Path, pptx: Path) -> list[int]:
+    """Slides of `pptx` (1-based) that differ from `prev` by `deck.diff`, plus every slide from the
+    first added or deleted one on, since those are renumbered. Notes-only changes don't count."""
+    from pptx import Presentation
+    from figlib import deck
+    n = len(Presentation(str(pptx)).slides)
+    nums, shift = set(), n + 1
+    for c in deck.diff(prev, pptx):
+        if c.kind == "notes" or not re.match(r"(built )?\d", c.slide):     # "(deck)": no slide to render
+            continue
+        k = int(re.match(r"(?:built )?(\d+)", c.slide).group(1))
+        if c.kind in ("added-slide", "deleted-slide"):
+            shift = min(shift, k)        # a deleted slide is numbered as in `prev`: its successors move up
+        else:
+            nums.add(k)
+    return sorted(nums | set(range(shift, n + 1)))
 
 
 def declared_fonts(pptx: Path) -> set:
@@ -302,12 +332,40 @@ def _pdf_powerpoint(deck: Path) -> Path:
 
 
 def render(pptx: Path, out_dir: Path | None = None, *, dpi: int = 110,
-           soffice: str | None = None, slides: list[int] | None = None) -> Report:
-    """Render `pptx` (or only `slides`, 1-based) to PDF, slide PNGs and a contact sheet in `out_dir`."""
+           soffice: str | None = None, slides: list[int] | None = None,
+           changed_since: Path | None = None) -> Report:
+    """Render `pptx` (or only `slides`, 1-based) to PDF, slide PNGs and a contact sheet in `out_dir`.
+
+    `changed_since`: a previous build of the deck; render only the slides that differ from it (see
+    the module docstring). When none do, nothing renders: the Report has no pngs, and pdf and contact
+    are None."""
     import pypdfium2 as pdfium
     pptx = Path(pptx).resolve()
     out_dir = Path(out_dir).resolve() if out_dir else pptx.with_name(pptx.stem + "_render")
     out_dir.mkdir(parents=True, exist_ok=True)
+    skipped, note = [], ""
+    if changed_since is not None:
+        if slides:
+            raise ValueError("give slides= or changed_since=, not both")
+        from pptx import Presentation
+        n = len(Presentation(str(pptx)).slides)
+        for old in out_dir.glob("slide-*.png"):        # past the deck's new end: a deleted slide's
+            m = re.fullmatch(r"slide-(\d+)\.png", old.name)
+            if m and int(m.group(1)) > n:
+                old.unlink()
+        if not Path(changed_since).exists():
+            note = f"no previous deck at {changed_since}: rendered every slide"
+        else:
+            missing = [k for k in range(1, n + 1) if not (out_dir / f"slide-{k:02d}.png").exists()]
+            slides = sorted(set(changed_slides(Path(changed_since), pptx)) | set(missing))
+            skipped = [k for k in range(1, n + 1) if k not in slides]
+            if missing:
+                note = f"no earlier render of slides {', '.join(map(str, missing))} in {out_dir.name}: rendered them too"
+            if not slides:
+                return Report(pdf=None, pngs=[], contact=None, engine="", skipped=skipped,
+                              note=f"no slide changed since {Path(changed_since).name}: nothing rendered")
+            if len(slides) == n:
+                slides = None                          # a full render: one PDF and contact sheet, unsuffixed
     engine = pick_engine(soffice)
     auto = engine == "powerpoint" and not os.environ.get("FIGLIB_RENDERER")
     fallback = ""
@@ -362,7 +420,8 @@ def render(pptx: Path, out_dir: Path | None = None, *, dpi: int = 110,
     used = pdf_fonts(pdf)
     return Report(pdf=pdf, pngs=pngs, contact=_contact(pngs, labels, out_dir / f"contact{tag}.png"),
                   engine=engine, fallback=fallback, stacked=stacked, movies=movies, fonts=used,
-                  substituted=_substituted(used, declared_fonts(pptx)), slides=numbers)
+                  substituted=_substituted(used, declared_fonts(pptx)), slides=numbers,
+                  skipped=skipped, note=note)
 
 
 def main(argv=None) -> int:
@@ -370,11 +429,20 @@ def main(argv=None) -> int:
     ap.add_argument("pptx", type=Path)
     ap.add_argument("-o", "--out", type=Path, help="output folder (default: <deck>_render/ beside the deck)")
     ap.add_argument("--dpi", type=int, default=110)
-    ap.add_argument("--slides", type=parse_slides, metavar="LIST",
-                    help="only these slides, e.g. 2,6-8 (1-based, numbered as in the full deck)")
+    sel = ap.add_mutually_exclusive_group()
+    sel.add_argument("--slides", type=parse_slides, metavar="LIST",
+                     help="only these slides, e.g. 2,6-8 (1-based, numbered as in the full deck)")
+    sel.add_argument("--changed-since", type=Path, metavar="PREV.pptx",
+                     help="only the slides that differ from this earlier build (e.g. _generated/previous.pptx)")
     a = ap.parse_args(argv)
-    r = render(a.pptx, a.out, dpi=a.dpi, slides=a.slides)
+    r = render(a.pptx, a.out, dpi=a.dpi, slides=a.slides, changed_since=a.changed_since)
+    if r.note:
+        print(r.note)
+    if not r.pngs:
+        return 0
     print(f"rendered {len(r.pngs)} slides with {r.engine} -> {r.contact.parent}  (contact sheet: {r.contact.name})")
+    if r.skipped:
+        print(f"  unchanged, not re-rendered: slides {', '.join(map(str, r.skipped))}")
     if r.fallback:
         print(f"  {r.fallback}")
     if r.stacked:
