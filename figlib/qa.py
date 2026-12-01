@@ -26,16 +26,12 @@ has a named threshold below; they were tuned on a 27-slide figlib deck (generals
 
 What it can't see: anything inside a picture (type size, collisions: that's figcheck/check_layout),
 and how a renderer actually wraps a line within 1% of the edge (NEAR-WRAP, from the outline build).
-
-    qa.keep_previous(out_pptx, cache_dir)    # before a rebuild overwrites the deck, so
-                                             # `python -m figlib.render --changed-since` can diff it
 """
 
 from __future__ import annotations
 
 import argparse
 import re
-import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -327,20 +323,6 @@ def check(pptx) -> list[Finding]:
             add("COLOUR", f"{where[c][0]}{more}: {c} is {de:.1f} from {names} ({h}) without being it: "
                           "use the registry colour")
     return out
-
-
-def keep_previous(out_pptx, cache_dir) -> Path | None:
-    """Copy the deck at `out_pptx`, if one exists, to `<cache_dir>/previous.pptx` before a rebuild
-    overwrites it, so `render --changed-since` can render only what the rebuild changed. Returns
-    the copy, or None on a first build. One generation only: two builds between renders lose the
-    first build's changes from the comparison (render everything, or pass an older deck, then)."""
-    out_pptx = Path(out_pptx)
-    if not out_pptx.exists():
-        return None
-    dest = Path(cache_dir) / "previous.pptx"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(out_pptx, dest)
-    return dest
 
 
 def main(argv=None) -> int:
