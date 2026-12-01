@@ -43,7 +43,9 @@ from pathlib import Path
 from figlib import palette
 
 OVERLAP_MIN_IN = 0.05       # both sides of the shared area: edges that merely touch aren't an overlap
-LOST_FILL = 0.45            # picture area / its box: below this the figure looks lost on the slide
+LOST_FILL = 0.40            # picture area / its box. A square figure in the full 12.33 x 5.3 in box
+                            # fills 43% and passes; a 3:4 portrait one fills 32%, and a square one under
+                            # an equation strip 36%: those read as lost
 FIGURE_SHARE = 0.5          # a picture smaller than this share of the slide's largest is an equation/inset
 TITLE_MAX_LINES = 3         # content titles are sized for two lines
 LINE_EM = 1.2               # PowerPoint's single line spacing for Calibri, in ems
@@ -294,7 +296,6 @@ def check(pptx) -> list[Finding]:
     from pptx import Presentation
     from figlib import deck
     reg = _registry()
-    seen_svg: dict[str, int] = {}
     out: list[Finding] = []
     for i, slide in enumerate(Presentation(str(pptx)).slides, 1):
         name = _slide_name(slide)
@@ -315,13 +316,16 @@ def check(pptx) -> list[Finding]:
         n = _words([t for t in texts if title is None or t.shape_id != title.shape_id])
         if n > MAX_WORDS:
             add("WORDY", f"{n} words of slide text (> {MAX_WORDS}): say it, or move it to the notes")
+        # Once per colour per slide: every build layer is its own SVG part, often sharing a colour
+        # (one generals slide stacks 46 layers).
+        where: dict[str, list[str]] = {}
         for pic, part in _svg_parts(slide, pics):
-            if part.partname in seen_svg:              # a layer reused across slides: report once
-                continue
-            seen_svg[part.partname] = i
-            for c, h, names, de in near_misses(svg_colours(part.blob.decode("utf-8", "replace")), reg):
-                add("COLOUR", f"{pic} ({part.partname.rsplit('/', 1)[-1]}): {c} is {de:.1f} from {names} "
-                              f"({h}) without being it: use the registry colour")
+            for c in svg_colours(part.blob.decode("utf-8", "replace")):
+                where.setdefault(c, []).append(pic)
+        for c, h, names, de in near_misses(where, reg):
+            more = f" (+{len(where[c]) - 1} more)" if len(where[c]) > 1 else ""
+            add("COLOUR", f"{where[c][0]}{more}: {c} is {de:.1f} from {names} ({h}) without being it: "
+                          "use the registry colour")
     return out
 
 

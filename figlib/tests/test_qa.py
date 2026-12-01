@@ -52,7 +52,9 @@ def test_lost_figure_but_not_a_figure_in_its_own_column(tmp_path):
         deck.add_figure(slide, _svg(tmp_path, "sq", 100, 100), (left, top, int(w * 0.46), h), tmp_path / "c")
         deck.add_equation_column(slide, ["a = b", "c = d"], (left + int(w * 0.5), top, int(w * 0.5), h),
                                  tmp_path / "c")
-    found = qa.check(_deck(tmp_path, [tall, column]))
+    def square(slide, box, theme):          # 43% of the full box: centred, not lost
+        deck.add_figure(slide, _svg(tmp_path, "sq", 100, 100), box, tmp_path / "c")
+    found = qa.check(_deck(tmp_path, [tall, column, square]))
     assert [(f.slide, f.check) for f in found] == [(1, "LOST")] and "fills 11%" in found[0].detail
 
 
@@ -86,8 +88,12 @@ def test_near_miss_colours_in_svg_figures(tmp_path):
 
     def ink(slide, box, theme):             # figlib's own equation ink is not drift
         deck.add_figure(slide, _svg(tmp_path, "ink", fill="#" + deck.INK), box, tmp_path / "c")
-    found = qa.check(_deck(tmp_path, [near, exact, ink]))
-    assert [(f.slide, f.check) for f in found] == [(1, "COLOUR")] and "#2a79d6" in found[0].detail
+    def layers(slide, box, theme):          # two build layers sharing the colour: one finding
+        for k in "ab":
+            deck.add_figure(slide, _svg(tmp_path, f"L{k}", fill="#2a79d6"), box, tmp_path / "c")
+    found = qa.check(_deck(tmp_path, [near, exact, ink, layers]))
+    assert [(f.slide, f.check) for f in found] == [(1, "COLOUR"), (4, "COLOUR")] and "#2a79d6" in found[0].detail
+    assert "(+1 more)" in found[1].detail
 
 
 def test_svg_colours_and_near_misses():
