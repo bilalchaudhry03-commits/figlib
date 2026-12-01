@@ -99,9 +99,9 @@ def save(fig, *paths, **savefig_kw) -> list[Path]:
 
     Never with a tight bbox: that changes the canvas the slot was sized for. Returns the paths."""
     from figlib import figcheck
+    import matplotlib
     if savefig_kw.get("bbox_inches") is not None:
         raise ValueError("slot.save: no bbox_inches -- a tight bbox resizes the figure off its slot")
-    savefig_kw["bbox_inches"] = None                      # overrides an rcParams savefig.bbox
     sizes = [t.get_fontsize() for t, _ in figcheck._texts(fig)]
     record = json.dumps({"width_in": round(float(fig.get_size_inches()[0]), 4),
                          "min_pt": round(min(sizes), 3) if sizes else None})
@@ -109,10 +109,10 @@ def save(fig, *paths, **savefig_kw) -> list[Path]:
     for p in map(Path, paths):
         p.parent.mkdir(parents=True, exist_ok=True)
         ext = p.suffix.lower()
-        if ext == ".png":
-            fig.savefig(p, metadata={META_ID: record}, **savefig_kw)
-        else:
-            fig.savefig(p, **savefig_kw)
+        # bbox_inches=None means "use rcParams", so a style that sets savefig.bbox: tight would
+        # still resize the canvas; pin it.
+        with matplotlib.rc_context({"savefig.bbox": "standard"}):
+            fig.savefig(p, **({"metadata": {META_ID: record}} if ext == ".png" else {}), **savefig_kw)
         if ext == ".svg":
             # A <metadata> of our own beside matplotlib's RDF one, as export_svg stamps provenance.
             text = p.read_text(encoding="utf-8")
@@ -262,13 +262,18 @@ def _sizes(path, placed_width_emu) -> tuple[list[tuple[float, str]], str] | None
     placed_pt = placed_width_emu / EMU_PER_PT
     root = None
     if path.suffix.lower() == ".svg":
-        root = ET.parse(path).getroot()
+        try:
+            root = ET.parse(path).getroot()
+        except ET.ParseError:
+            return None
         texts = _svg_texts(root)
         vbw, vbh, aspect = _svg_geometry(root)
         if texts and vbw:
             # preserveAspectRatio "meet": the viewBox fits inside the picture, so the tighter axis
             # sets pt per unit. The picture keeps the SVG's own aspect (deck._fit).
-            per_unit = min(placed_pt / vbw, placed_pt * (aspect or vbh / vbw) / vbh)
+            per_unit = placed_pt / vbw
+            if aspect and vbh:
+                per_unit = min(per_unit, placed_pt * aspect / vbh)
             return ([(fs * per_unit, label) for fs, label in texts],
                     f"{len(texts)} text elements at {per_unit:.4g} pt/unit")
     elif path.suffix.lower() != ".png":

@@ -100,6 +100,13 @@ def test_save_refuses_a_tight_bbox(tmp_path, small_fig):
         slot.save(small_fig, tmp_path / "a.svg", bbox_inches="tight")
 
 
+def test_save_ignores_a_tight_bbox_style(tmp_path, small_fig):
+    small_fig.text(1.2, 0.5, "past the right edge")              # tight would grow the canvas
+    with matplotlib.rc_context({"savefig.bbox": "tight"}):
+        (svg,) = slot.save(small_fig, tmp_path / "a.svg")
+    assert slot.ET.parse(svg).getroot().get("width") == "432pt"  # 6 in, as recorded
+
+
 # --------------------------------------------------------------- reading SVGs
 def test_attribute_font_size_scaled_by_viewbox(tmp_path):
     # 11 units in a 1600-wide viewBox, fitted to a 13.333 in slide: 11 * 960 / 1600 = 6.6 pt
@@ -195,6 +202,31 @@ def test_check_placed_on_a_real_picture(tmp_path):
     w, h = slot.size("half")
     half = deck.add_figure(s, png, (box[0], box[1], int(w * EMU), int(h * EMU)), tmp_path)
     assert "smallest label 4.4 pt" in slot.check_placed(half, png)     # 9 x 5.97 / 12.33
+
+
+def test_slot_sized_svg_end_to_end(tmp_path):
+    # the main use: draw at "full" with 9 pt labels, place through the deck's SVG path (whose PNG
+    # fallback rounds to whole pixels), and get no flag there but one in a half-width column
+    deck = pytest.importorskip("figlib.deck")
+    fig = slot.figure("full")
+    fig.text(0.5, 0.5, "nine", fontsize=9)
+    fig.text(0.5, 0.8, "title", fontsize=20)
+    with matplotlib.rc_context({"svg.fonttype": "none"}):
+        (svg,) = slot.save(fig, tmp_path / "a.svg")
+    plt.close(fig)
+    prs = deck.new_presentation()
+    s, box = deck.content_slide(prs, deck.Theme(), "t")
+    full = deck.add_figure(s, svg, box, tmp_path / "cache")
+    assert slot.min_effective_pt(svg, full.width)[0] == pytest.approx(9, abs=0.02)
+    assert slot.check_placed(full, svg) is None
+    w, h = slot.size("half")
+    half = deck.add_figure(s, svg, (box[0], box[1], int(w * EMU), int(h * EMU)), tmp_path / "cache")
+    assert slot.check_placed(half, svg) == "a.svg: smallest label 4.4 pt ('nine'); 1 of 2 below 9 pt"
+
+
+def test_width_without_height_or_viewbox(tmp_path):
+    p = _svg(tmp_path, '<text font-size="12">a</text>', 'width="200"')
+    assert slot.min_effective_pt(p, 300 * slot.EMU_PER_PT)[0] == pytest.approx(18)
 
 
 def test_fitted_width_matches_deck_fit(tmp_path):
