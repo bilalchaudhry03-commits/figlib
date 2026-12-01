@@ -15,16 +15,16 @@ dropped. Use its checks instead of eyeballing a PNG.
 python -c "import figlib, sys; print(figlib.__version__, sys.executable)"   # which figlib, in which Python
 ```
 
-This skill matches figlib **0.6.0**. If figlib is missing, install it into the project's environment (its
+This skill matches figlib **0.7.0**. If figlib is missing, install it into the project's environment (its
 venv or conda env). If the project has none, ask the user which to use; never install into the system
 Python or with `--user`.
 
 ```bash
-pip install "figlib[all] @ git+https://github.com/bilalchaudhry03-commits/figlib.git@v0.6.0"
+pip install "figlib[all] @ git+https://github.com/bilalchaudhry03-commits/figlib.git@v0.7.0"
 python -m playwright install chromium     # once per machine, for check_layout / export_svg
 ```
 
-If the installed version is older than 0.6.0, tell the user and offer to upgrade with the same line; some
+If the installed version is older than 0.7.0, tell the user and offer to upgrade with the same line; some
 calls in this skill may not exist in older versions. Extras, if they want less: `html`, `deck`, `video`, `structure`.
 Carlito is a free font with Calibri's exact letter widths, so a layout checked here holds in PowerPoint.
 PNGs rendered here use Carlito; for HTML figures the exported SVG is the authority.
@@ -42,6 +42,21 @@ SRC = require(DATA / "table.csv", why="what it is and what produced it")[0]   # 
 figcheck.require(fig)                # raises with every finding; use report(fig) to print instead
 fig.savefig(out)
 ```
+
+**For a slide, draw the figure at the size it will be shown.** `slot.figure(kind)` gives a figure exactly
+the size of its box on a figlib slide, so the point sizes you set are the point sizes the audience sees;
+`slot.save` records that size so the outline build can check it (SMALL below 9 pt):
+
+```python
+from figlib import slot
+fig = slot.figure("half")            # "full" (under a title), "notitle", "half", "third"
+...                                  # set type in real points: 18+ for labels people must read
+figcheck.require(fig)
+slot.save(fig, "figs/rate.svg", "figs/rate.png")
+```
+
+`python -m figlib.slot` prints the slot sizes; `python -m figlib.slot fig.svg --slot half` checks an
+existing SVG's smallest label at that size.
 
 - Pass `crops=False` to `check`/`report`/`require` when saving with `bbox_inches="tight"`.
 - `min_pt` (default 7) is checked *after* scaling the figure onto a 13.333 × 7.5 in slide; aim for

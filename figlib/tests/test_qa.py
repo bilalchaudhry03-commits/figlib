@@ -1,6 +1,5 @@
 """figlib.qa: geometry checks on built decks, synthetic fixtures only."""
 
-import pytest
 
 from figlib import deck, outline, qa
 

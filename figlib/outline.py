@@ -583,7 +583,13 @@ def main(argv=None) -> int:
                     help="animated slides as their final frame, for a PDF to send (writes <name>_handout.pptx)")
     ap.add_argument("--starter", type=Path, metavar="DIR",
                     help="copy a five-slide starter talk into DIR (new or empty) instead of building")
+    ap.add_argument("--from", dest="from_deck", type=Path, metavar="DECK",
+                    help="import an existing .pptx into an outline instead of building: OUTLINE is then the "
+                         "folder to write (default <deck>_outline); see figlib.importer")
     a = ap.parse_args(argv)
+    if a.from_deck:
+        from figlib import importer
+        return importer.main([str(a.from_deck)] + (["-o", str(a.outline)] if a.outline else []))
     if a.starter:
         print(f"wrote the starter talk: {starter(a.starter)}  (build it: python -m figlib.outline {a.starter / 'talk.md'})")
         return 0

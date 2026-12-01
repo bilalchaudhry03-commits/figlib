@@ -11,13 +11,14 @@ many times, is what makes the deck good — so run it every time, not just at th
 
 ## Setup (once per session)
 
-figlib must be installed: follow the setup block in the `figlib` skill. Then check the render engine:
+figlib must be installed: follow the setup block in the `figlib` skill. Then:
 
 ```bash
-python -c "from figlib import render; print(render.pick_engine())"
+python -m figlib.doctor            # OK / NOTE / FAIL per requirement, with the fix for each FAIL
 ```
 
-`powerpoint` means LibreOffice is optional: skip the rest of this section. If a render prints
+Fix every FAIL before building (it prints the command). A render engine of `powerpoint` means
+LibreOffice is optional. If a render prints
 "PowerPoint failed … used LibreOffice" (on a Mac, usually a refused automation prompt), tell the user
 how to allow it: System Settings > Privacy & Security > Automation.
 
@@ -83,31 +84,43 @@ What to say.
 ```
 
 `### S01 · …` main slides, `### B01 · …` backup (a heading without an id is not a slide). Other key
-lines: `build:`, `equation:`, `eqpart:`, `dim:`, `derivation:`, `movie:`, `tag:`, `credit:`,
-`animation:` (a leading `+` joins the previous click), `title: none` (no printed title: the figure grows
-into the space; keep the heading, it still names the slide, and say the title instead). `*...*` in a title or bullet is italic: write
-species names that way (`*X. laevis*`, `*E. coli*`). Their syntax is the
+lines: `build:`, `equation:`, `eqpart:`, `dim:`, `derivation:`, `movie:`, `tag:`, `credit:`, `cite:`
+(a DOI; looked up once and cached), `alt:`, `animation:` (a leading `+` joins the previous click),
+`title: none` (no printed title: the figure grows into the space; keep the heading, it still names
+the slide, and say the title instead), `reveal: bullets` (one bullet per click), `grid: a.svg | b.svg`,
+`table: data.csv`, and `layout:` `split` (figure + bullets side by side), `section` (a divider),
+`statement` (one big sentence), `full` (the figure edge to edge). Front matter: `theme:` (their
+template's colours and fonts), `accent:`, `minutes:` (the timing target), `rules: relaxed` (only if the
+user asks for captions or small text). `*...*` in a title or bullet is italic: write species names
+that way (`*X. laevis*`, `*E. coli*`). Pick the layout that fits the claim: one figure → default;
+figure that needs 2–3 words of support → `split`; comparison → `grid`; numbers people must read →
+`table`; a turn in the story → `section`; the take-home → `statement`. Their syntax is the
 module docstring, the one reference: `python -c "import figlib.outline as o; help(o)"`. Paths are
 relative to the outline, or to `root:` in the front matter.
 
 ## The loop
 
 ```bash
-python -m figlib.outline talk.md       # build; exits 1 and lists any MISSING figure
-python -m figlib.render talk.pptx      # talk_render/contact.png + slide-NN.png
-python -m figlib.render talk.pptx --slides 4,7   # only the slides you changed: seconds, not minutes
+python -m figlib.outline talk.md                     # build; exits 1 and lists any MISSING figure
+python -m figlib.qa talk.pptx                        # geometry checks: overlap, lost figure, long title, wordy, colour
+python -m figlib.render talk.pptx --changed-since    # only slides that changed since the last render
 ```
 
-After the first full render, re-render only the slides you changed (`--slides`): their PNGs replace
-those in `talk_render/` and get their own contact sheet (`contact_slides-4-7.png`).
+The first render (and any after a `theme:`/front-matter change) is a full one: drop `--changed-since`.
+After that, `--changed-since` re-renders only what changed and rebuilds `talk_render/contact.png`.
 
-1. Build. A MISSING line is a figure you still owe; make it or remove the line. A NEAR-WRAP line is
-   text within 1% of wrapping, where the render can disagree with PowerPoint: shorten it (preferred),
-   or tell the user to check that slide in PowerPoint.
-2. Render, then **Read `talk_render/contact.png`** for the whole deck, and the full-size
+1. Build. Act on every line it prints:
+   - MISSING: a figure you still owe; make it or remove the line.
+   - NEAR-WRAP: text within 1% of wrapping, where a render can disagree with PowerPoint; shorten it.
+   - SMALL: a figure whose smallest label shows under 9 pt where it's placed; redraw it for its slot
+     (`figlib.slot`, see the figlib skill) or give it a bigger box. SIZE?: its size couldn't be read.
+   - CITE: a DOI that couldn't be looked up (offline?); it shows as the DOI.
+   - timing / LONG / no notes (with `minutes:`): too long a talk means cutting slides, not talking faster.
+2. `figlib.qa`: fix each finding or say why it stays (a dense backup slide may be fine).
+3. Render, then **Read `talk_render/contact.png`** for the whole deck, and the full-size
    `slide-NN.png` of every slide you changed.
-3. Critique each changed slide against the checklist below, fix the outline or the figure, repeat.
-4. Tell the user what changed, by slide id ("S04: title shortened; S07: new panel B"), and which
+4. Critique each changed slide against the checklist below, fix the outline or the figure, repeat.
+5. Tell the user what changed, by slide id ("S04: title shortened; S07: new panel B"), and which
    slides they should look at in PowerPoint.
 
 **Read the render's warnings.** `layers stacked` slides have click builds or animations: the render
@@ -167,7 +180,8 @@ they choose what to change.
 
 - Never edit the `.pptx`. If the user has edited the .pptx by hand, ask before rebuilding (it will
   overwrite their edits) and carry their changes into the outline first:
-  `python -m figlib.deck diff talk.pptx their_copy.pptx` lists what they changed (titles with italics,
+  `python -m figlib.deck diff talk.pptx their_copy.pptx --apply talk.md` carries their title, notes and
+  credit edits into the outline (`--dry-run` first) and lists the rest; without `--apply` it lists what they changed (titles with italics,
   added/deleted slides and text boxes, replaced or moved pictures, click counts, notes). Keep a copy of
   each deck you hand over, so there is a "built" side to diff against. A `no-fallback` line means their
   PowerPoint dropped the SVG pictures' PNG fallbacks: renders of THEIR file draw those blank, so render

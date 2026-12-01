@@ -16,7 +16,8 @@ builds, renders and checks slide by slide.
    /plugin install figlib@figlib
    ```
 3. Ask for a talk or a figure. The first time, Claude installs figlib into your project's Python
-   environment.
+   environment and runs `python -m figlib.doctor`, which says what's missing and how to fix it.
+   Have an old deck? Claude can start from it: `python -m figlib.outline --from old.pptx talk/`.
 
 Updates: `/plugin marketplace update figlib`, then `/plugin update figlib@figlib`.
 
@@ -27,7 +28,10 @@ below), `scientific-figure-design` (schematics that read in 30 seconds) and `exp
 
 | | what it's for | |
 |---|---|---|
-| `outline`, `render` | a talk written as a Markdown outline, built into a `.pptx`, rendered to slide images (all, or `--slides 4,7`) | `python -m figlib.outline talk.md` |
+| `outline`, `render` | a talk written as a Markdown outline, built into a `.pptx`, rendered to slide images (all, only what changed, or `--slides 4,7`); layouts, tables, citations, your template's colours and fonts, a timing estimate | `python -m figlib.outline talk.md` |
+| `importer`, `apply_edits` | an existing deck in, as an outline; hand edits made in PowerPoint back into the outline | `python -m figlib.outline --from old.pptx talk/` |
+| `qa`, `doctor` | a built deck checked for crowded, lost or overlapping content; a machine checked for what figlib needs | `python -m figlib.qa talk.pptx` |
+| `slot` | matplotlib figures drawn at the size their slide slot shows them, so 18 pt in the script is 18 pt on the slide; the build flags any figure whose labels end up under 9 pt | `slot.figure("half")` |
 | `figcheck` | lint a matplotlib figure: overlapping or off-canvas text, type too small on a slide, **data an axis limit silently hid** | `figcheck.require(fig)` |
 | `check_layout`, `export_svg`, `export_png` | the same checks for HTML+SVG schematics (plus **copies that were never placed** and leader lines through artwork), and SVG/PNG exports that open correctly in PowerPoint and Illustrator | `python -m figlib.export_svg fig.html fig.svg` |
 | `silhouette` | protein outlines from structures (AlphaFold DB by UniProt ID, or your .cif) at true relative size; complexes as grouped shapes, rings with open channels | `python -m figlib.silhouette P52292 --svg x.svg` |
@@ -76,9 +80,10 @@ schematic); both pass the checks as they are.
 Python 3.10+ and git:
 
 ```bash
-pip install "figlib[all] @ git+https://github.com/bilalchaudhry03-commits/figlib.git@v0.6.0"     # everything
-pip install "figlib @ git+https://github.com/bilalchaudhry03-commits/figlib.git@v0.6.0"          # matplotlib linter + palette only
+pip install "figlib[all] @ git+https://github.com/bilalchaudhry03-commits/figlib.git@v0.7.0"     # everything
+pip install "figlib @ git+https://github.com/bilalchaudhry03-commits/figlib.git@v0.7.0"          # matplotlib linter + palette only
 python -m playwright install chromium                                                           # once, for the HTML tools
+python -m figlib.doctor                                                                         # what's missing, and the fix
 ```
 
 The `@v…` pins a release so your scripts don't change under you. Extras, if you want less than

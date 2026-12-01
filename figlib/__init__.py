@@ -6,18 +6,23 @@
     palette       colour registry plus a colour-blindness (CVD) validator
     fonts         vendored Carlito (metric-compatible with Calibri)
     inputs        `require(path, why=...)` -- fail early on missing data
-    deck          build .pptx decks from Python
-    outline       Markdown outline -> .pptx -- `python -m figlib.outline talk.md`
+    deck          build .pptx decks from Python; `python -m figlib.deck diff built.pptx edited.pptx`
+    outline       Markdown outline -> .pptx -- `python -m figlib.outline talk.md` (`--from deck.pptx` imports)
+    importer      existing .pptx -> outline + figures
+    apply_edits   PowerPoint hand edits (titles, notes, credit) back into the outline
+    slot          matplotlib figures at their slide slot's size; type size as placed
+    doctor        is this machine ready -- `python -m figlib.doctor [--full]`
+    qa            geometry checks on a built deck -- `python -m figlib.qa talk.pptx`
     layers        HTML figure -> per-click SVG layers / animation manifest for an outline
     silhouette    protein outlines from structures (AlphaFold DB by UniProt ID, or .cif/.pdb)
-    render        .pptx -> slide PNGs + contact sheet via LibreOffice -- `python -m figlib.render talk.pptx`
+    render        .pptx -> slide PNGs + contact sheet -- `python -m figlib.render talk.pptx [--changed-since]`
     anim          frames -> MP4 / GIF / poster / contact sheet
     scene, clip   explainer videos (scenes on a timeline, Manim clips)
 """
 
 from functools import lru_cache as _lru_cache
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 
 @_lru_cache(maxsize=None)

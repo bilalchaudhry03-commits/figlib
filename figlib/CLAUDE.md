@@ -16,9 +16,14 @@ with a project's own `lib/`; modules carry no date prefix because they are impor
 | `palette` | colour registry (series / roles / named entities) + colour-blindness validator; stdlib only |
 | `fonts` | vendored Carlito (Calibri's metrics): matplotlib registration, browser injection |
 | `inputs` | `require(path, why=…)`: declare a script's data inputs |
-| `deck` | .pptx building blocks: `Theme`, SVG figures with PNG fallback, equations, movies, `animate`, `text`/`tag`/`credit` (`*italic*` runs), `veil`, `require_clean`; `python -m figlib.deck diff` for hand edits |
-| `outline` | Markdown outline → .pptx through `deck`; the format is its docstring; `--handout` flattens `animation:` slides to the manifest's `final` frame; `starter/` is the package-data talk `--starter` copies |
-| `render` | .pptx → PDF (PowerPoint if installed, else headless LibreOffice) → slide PNGs + contact sheet via pypdfium2, with a font check; `--slides` renders a copy with the rest removed |
+| `deck` | .pptx building blocks: `Theme` (neutral accent; `template_theme` reads a .pptx/.potx), SVG figures with PNG fallback, equations, movies, `animate`, `text`/`tag`/`credit`/`citation` (`*italic*` runs), layouts (`split_boxes`, `grid_cells`, section/statement/full slides), `add_table`, `set_alt`, `veil`, `require_clean`; `python -m figlib.deck diff [--apply outline.md]` for hand edits |
+| `outline` | Markdown outline → .pptx through `deck`; the format is its docstring; `--handout` flattens `animation:` slides to the manifest's `final` frame; `starter/` is the package-data talk `--starter` copies; `--from deck.pptx` imports; build reports timing, SMALL/SIZE? figure type, CITE failures |
+| `importer` | existing .pptx → outline + figs/ (SVG when the picture carries one); lists what it couldn't place as `> unplaced:` lines |
+| `apply_edits` | hand edits in PowerPoint (titles, notes, credit) back into the outline, only where the outline still matches the built deck; everything else reported |
+| `slot` | matplotlib figures drawn at their slide slot's size (`slot.figure`, `slot.save` records design width + min pt); `check_placed` / `min_effective_pt` measure a placed figure's smallest label |
+| `doctor` | is this machine ready: Python, extras, Chromium, render engine, fonts; `--full` builds + renders the starter; OK/NOTE/FAIL + the fix |
+| `qa` | geometry checks on a built deck: OVERLAP, LOST (figure under 40% of its box), TITLE (3+ lines), WORDY (> 40 words), COLOUR (palette near-misses) |
+| `render` | .pptx → PDF (PowerPoint if installed, else headless LibreOffice) → slide PNGs + contact sheet via pypdfium2, with a font check; `--slides` renders a copy with the rest removed; `--changed-since` re-renders only slides that differ from the last render's kept copy (`<out>/.rendered.pptx`); partial renders rebuild `contact.png` for the whole folder |
 | `layers` | HTML figure → per-click SVG layers (`build`) or moving layers + manifest (`anim`) for an outline |
 | `silhouette` | structure (file or UniProt ID via AlphaFold DB) → flat outlines at a shared Å scale; same label = one shape, `ring` view, `keep_holes`, `--js` for HTML figures |
 | `anim`, `scene`, `clip` | movies and explainer videos; `clip` renders Manim in Apptainer (`FIGLIB_MANIM_SIF`) |
@@ -76,8 +81,17 @@ the README and skills (the outline format lives only in `outline.py`).
   that only recolours an authored colour attribute is *not* baked: authored white numerals stay white.
 
 **Decks**
-- No secondary text, enforced in code: no subtitle/caption parameters, and `require_clean` fails on
-  non-footer text that is grey or < 18 pt (the footer is exempt by shape name, `FOOTER_NAME`).
+- No secondary text by default, enforced in code: `require_clean` fails on non-footer text that is grey
+  or < 18 pt (the footer is exempt by shape name, `FOOTER_NAME`). `rules: relaxed` in an outline is the
+  one opt-out (14 pt floor, grey allowed, `caption:`); strict stays the default.
+- Slides use the blank layout with text boxes, not title placeholders: PowerPoint's accessibility
+  checker calls every figlib slide untitled. Slide names (`cSld name`) and picture alt text carry the
+  titles instead.
+- `cite:` looks DOIs up on Crossref (5 s limit enforced by a thread, since urlopen's timeout skips DNS),
+  caches in the outline's cache, and after the first failure uses the cache only; a failure shows the DOI
+  and never fails the build.
+- Testing from a worktree inside the lab repo: run `pytest -c pyproject.toml` from the worktree, or the
+  lab root's pytest.ini/conftest put the lab root first and import its (main) figlib instead.
 - Equations are pictures, never scaled: too small or too wide raises. `\dfrac`, not `\frac`. Glyphs
   are outlines because PowerPoint draws blanks for glyphs Carlito lacks.
 - `animate` writes its own `<p:video>` node for every played movie (setting the timing replaces

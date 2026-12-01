@@ -1462,7 +1462,13 @@ def main(argv=None) -> int:
     d = sub.add_parser("diff", help="what was changed by hand between a built deck and an edited copy")
     d.add_argument("built", type=Path)
     d.add_argument("edited", type=Path)
+    d.add_argument("--apply", type=Path, metavar="OUTLINE",
+                   help="carry title, notes and credit edits back into OUTLINE (see figlib.apply_edits)")
+    d.add_argument("--dry-run", action="store_true", help="with --apply: report only, write nothing")
     a = ap.parse_args(argv)
+    if a.apply:
+        from figlib import apply_edits
+        return apply_edits.main([str(a.built), str(a.edited), str(a.apply)] + (["--dry-run"] if a.dry_run else []))
     changes = diff(a.built, a.edited)
     print(format_diff(changes))
     return 1 if changes else 0
