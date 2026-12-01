@@ -228,3 +228,164 @@ def test_theme_front_matter(tmp_path):
     sizes = {r.font.size.pt for sh in slide.shapes if sh.has_text_frame
              for p in sh.text_frame.paragraphs for r in p.runs if r.text.startswith("•")}
     assert sizes == {28}
+
+
+# --------------------------------------------------------------------------- theme, layouts, rules, timing, cite
+
+def _rule_fill(slide):
+    from figlib import deck
+    rects = [sh for sh in slide.shapes if sh.shape_type == 1 and sh.width == deck.SLIDE_W]   # the full-width rule
+    return str(rects[0].fill.fore_color.rgb)
+
+
+def test_accent_default_template_and_override(tmp_path):
+    from test_deck import _template
+    md = _write(tmp_path, "### S01 · T\n- one\n")
+    r = outline.build(md)
+    assert _rule_fill(Presentation(r.out).slides[0]) == "52514E" and r.unmeasured_fonts == []
+    _template(tmp_path / "brand.potx")
+    md.write_text("---\ntheme: brand.potx\n---\n### S01 · T\n- one\n", encoding="utf-8")
+    r = outline.build(md)
+    slide = Presentation(r.out).slides[0]
+    assert _rule_fill(slide) == "1F6FB2" and r.unmeasured_fonts == ["Aptos Display", "Aptos"]
+    title = next(sh for sh in slide.shapes if sh.name == "figlib-title")
+    assert title.text_frame.paragraphs[0].runs[0].font.name == "Aptos Display"
+    md.write_text("---\ntheme: brand.potx\naccent: #F58025\n---\n### S01 · T\n- one\n", encoding="utf-8")
+    assert _rule_fill(Presentation(outline.build(md).out).slides[0]) == "F58025"
+    md.write_text("---\naccent: orange\n---\n### S01 · T\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="6 hex digits"):
+        outline.build(md)
+
+
+LAYOUTS = """---
+root: assets
+---
+### S01 · Part two
+layout: section
+
+### S02 · Import is faster than diffusion
+layout: statement
+
+### S03 · Edge to edge
+layout: full
+figure: fig.svg
+alt: A blue *rectangle*
+
+### S04 · Figure and bullets
+layout: split
+figure: fig.svg
+build: fig_L2.svg
+reveal: bullets
+- first
+- second
+
+### S05 · Three panels
+grid: fig.svg | fig.svg | fig.svg
+grid: fig.svg
+
+### S06 · A table
+table: t.csv
+"""
+
+
+def test_layouts_build(tmp_path):
+    from figlib import deck
+    md = _write(tmp_path, LAYOUTS)
+    (tmp_path / "assets" / "t.csv").write_text("Cargo,Kd (nM)\nAlpha,12\nBeta,3.5\n", encoding="utf-8")
+    r = outline.build(md)
+    assert r.missing == []
+    sec, stm, full, split, grid, table = Presentation(r.out).slides
+    names = lambda s: [sh.name for sh in s.shapes]                         # noqa: E731
+    pics = lambda s: [sh for sh in s.shapes if sh.shape_type == 13]        # noqa: E731
+    assert "figlib-footer" in names(sec) and names(stm) == ["figlib-title"]
+    (pic,) = pics(full)
+    assert pic.width == deck.SLIDE_W and pic.top == (deck.SLIDE_H - pic.height) // 2 and len(full.shapes) == 1
+    assert pic._element.nvPicPr.cNvPr.get("descr") == "A blue rectangle"
+    fig, layer = pics(split)
+    bullets = [sh for sh in split.shapes if sh.name == "figlib-bullet"]
+    assert len(bullets) == 2 and all(b.left > fig.left + fig.width for b in bullets)
+    assert fig._element.nvPicPr.cNvPr.get("descr") == "Figure and bullets"        # default: the title
+    xml = split._element.xml
+    assert xml.count('nodeType="clickEffect"') == 3                         # layer, then each bullet
+    order = [int(x) for x in __import__("re").findall(r'spTgt spid="(\d+)"', xml)[::2]]
+    assert order == [layer.shape_id] + [b.shape_id for b in bullets]
+    assert len(pics(grid)) == 4 and len({(p.width, p.height) for p in pics(grid)}) == 1
+    tbl = next(sh for sh in table.shapes if sh.has_table).table
+    assert tbl.cell(0, 1).text == "Kd (nM)" and tbl.cell(2, 1).text == "3.5"
+
+
+@pytest.mark.parametrize("body, msg", [
+    ("layout: sideways\n", "S01: `layout: sideways`"),
+    ("layout: section\nfigure: fig.svg\n", "shows the title alone; it has figure:"),
+    ("layout: full\nfigure: fig.svg\ntag: x\n", "`layout: full` is one `figure:`"),
+    ("layout: split\nfigure: fig.svg\n", "needs a `figure:` and `- ` bullets"),
+    ("grid: fig.svg\nfigure: fig.svg\n", "one of figure:, grid:"),
+    ("table: t.csv\n- one\n", "not with a grid or table"),
+    ("reveal: bullets\n", "the only reveal is `reveal: bullets`"),
+    ("figure: fig.svg\ncaption: n = 3\n", "S01: `caption:` .*`rules: relaxed`"),
+])
+def test_new_key_errors_name_the_slide(tmp_path, body, msg):
+    with pytest.raises(ValueError, match=msg):
+        outline.build(_write(tmp_path, "---\nroot: assets\n---\n### S01 · T\n" + body))
+
+
+def test_table_that_cannot_fit_names_the_slide(tmp_path):
+    md = _write(tmp_path, "---\nroot: assets\n---\n### S01 · T\ntable: big.csv\n")
+    (tmp_path / "assets" / "big.csv").write_text("\n".join(f"row {i},{i}" for i in range(40)), encoding="utf-8")
+    with pytest.raises(ValueError, match="S01: big.csv: .*at 18 pt"):
+        outline.build(md)
+
+
+def test_relaxed_rules_allow_a_grey_caption(tmp_path):
+    from figlib import deck
+    md = _write(tmp_path, "---\nroot: assets\nrules: relaxed\n---\n### S01 · T\nfigure: fig.svg\ncaption: n = 3 embryos\n")
+    slide = Presentation(outline.build(md).out).slides[0]
+    cap = next(sh for sh in slide.shapes if sh.name == "figlib-caption")
+    pic = next(sh for sh in slide.shapes if sh.shape_type == 13)
+    run = cap.text_frame.paragraphs[0].runs[0]
+    assert run.font.size.pt == deck.CAPTION_PT and str(run.font.color.rgb) == "52514E"
+    assert cap.top >= pic.top + pic.height and cap.top + cap.height <= deck.SLIDE_H - deck.Inches(0.5)
+
+
+def test_timing_report_and_cli(tmp_path, capsys):
+    words = " ".join(["word"] * 400)                                       # 400 / 130 wpm = 3.1 min
+    md = tmp_path / "talk.md"
+    md.write_text(f"---\nminutes: 10\n---\n### S01 · A\n- a\nnotes:\n{words}\n### S02 · B\n- b\n"
+                  f"### B01 · Backup\n- c\nnotes:\n{words}\n", encoding="utf-8")
+    assert outline.main([str(md)]) == 0
+    r = outline.build(md)
+    assert r.minutes == 10 and dict(r.timing)["S01"] == pytest.approx(400 / 130 * 60)
+    assert r.talk_minutes == pytest.approx(400 / 130)                      # backup excluded
+    out = capsys.readouterr().out
+    assert "3.1 min of main-deck notes at 130 wpm (target 10 min)" in out
+    assert "no notes: S02" in out and "LONG S01: 3.1 min" in out and "LONG B01" in out
+
+
+def test_cite_line_with_credit_and_failures(tmp_path, monkeypatch, capsys):
+    from figlib import deck
+    calls = []
+
+    def fake(doi):
+        calls.append(doi)
+        if doi == "10.1/ok":
+            return {"author": [{"family": "Smith"}, {"family": "Jones"}, {"family": "Wu"}],
+                    "short-container-title": ["J. Cell Biol."], "issued": {"date-parts": [[2020]]}}
+        if doi == "10.1/gone":
+            raise LookupError("Crossref HTTP 404")
+        raise OSError("Crossref unreachable")
+    monkeypatch.setattr(deck, "_crossref_get", fake)
+    md = _write(tmp_path, "---\nroot: assets\n---\n### S01 · T\nfigure: fig.svg\ncredit: Credit: A. Person\n"
+                          "cite: 10.1/ok\ncite: 10.1/gone\n### S02 · U\n- x\ncite: 10.1/down1\ncite: 10.1/down2\n")
+    assert outline.main([str(md)]) == 0                                     # failures never fail the build
+    assert "CITE S01: 10.1/gone shown as the DOI" in capsys.readouterr().out
+    r = outline.build(md)
+    s1, s2 = Presentation(r.out).slides
+    line = next(sh for sh in s1.shapes if sh.name == "figlib-credit")
+    assert line.text_frame.text == "Credit: A. Person; Smith et al., J. Cell Biol. 2020; 10.1/gone"
+    assert line.width == deck.CITE_W and line.text_frame.paragraphs[0].runs[0].font.size.pt == 18
+    pic = next(sh for sh in s1.shapes if sh.shape_type == 13)
+    assert pic.top + pic.height <= line.top                                 # the figure stops above the line
+    assert [(sid, d) for sid, d, _ in r.cite_failed] == [("S01", "10.1/gone"), ("S02", "10.1/down1"),
+                                                          ("S02", "10.1/down2")]
+    assert "10.1/down2" not in calls                                        # offline after the first failure
+    assert next(sh for sh in s2.shapes if sh.name == "figlib-credit").text_frame.text == "10.1/down1; 10.1/down2"

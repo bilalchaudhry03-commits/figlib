@@ -19,7 +19,12 @@ Optional front matter, before anything else:
     logo: assets/shield.png    (content slides, top right; relative to root)
     title_logo: assets/lockup.png
     body_pt: 26                (theme: body text size; also title_pt, rule bottom|band|title, logo_on all|title)
-    cache: _generated          (PNG fallbacks, equations; default: _generated beside the .pptx)
+    theme: brand.potx          (a .pptx/.potx, relative to the outline: its accent1 colours the rule, its
+                               major/minor Latin fonts set the title/body faces; nothing else is used)
+    accent: F58025             (the rule's colour, hex; overrides `theme:`. Default: palette ink_2, 52514E)
+    cache: _generated          (PNG fallbacks, equations, Crossref replies; default: _generated beside the .pptx)
+    minutes: 15                (target talk length: the build reports notes time against it)
+    rules: strict              (default; `relaxed`: 14 pt floor, grey text and `caption:` allowed)
     ---
 
 One block per slide, `### S01 · Title` (main deck) or `### B01 · Title` (backup). Any other
@@ -55,12 +60,53 @@ under the heading:
     title_width: 12.67         widen this slide's title box (inches) to keep it on one line
     animation: a_anim.json     moving layers, from `python -m figlib.layers anim a.html`
     - a bullet                 top-level bullets, used only when the slide has no figure/movie
+                               (or beside the figure with `layout: split`)
+    reveal: bullets            each bullet its own text box, one per click (after any `build:` clicks)
+    layout: split              figure left (deck.SPLIT_FIG_FRAC of the width), the `- ` bullets right
+    layout: section            a section divider: the title alone, large, vertically centred; footer kept
+    layout: statement          the title as one big centred sentence, and nothing else (no footer either)
+    layout: full               `figure:` fills the whole slide (fitted, letterboxed if not 16:9): no title,
+                               footer, rule or logo; `build:` layers allowed
+    grid: a.svg | b.svg        (repeatable) one row of figures per line, every cell the same size
+                               (columns = the longest row; shorter rows centred; gap deck.GRID_GAP)
+    table: data.csv            a native table: first row the bold header, theme font and ink, numeric
+                               columns right-aligned; one line per cell, body size stepping down to the
+                               rules' floor (18 pt strict, 14 relaxed); a table that can't fit raises
+    alt: A bar chart of ...    the figure's alt text (screen readers; `*...*` dropped). Default: the title. Set on
+                               `figure:`, every `grid:` cell and a handout's final frame; build layers,
+                               equations and movies keep python-pptx's (their file name)
+    cite: 10.1234/example.5678 (repeatable) "Author et al., Journal Year" (one author: "Author, ...", two:
+                               "A and B, ...") on one line bottom left in ink, 18 pt, joined by "; ",
+                               after `credit:` on the same line (a line too long wraps upward); the
+                               content box stops above it. `credit:` alone sits over the figure, as before
+    caption: n = 3 embryos     `rules: relaxed` only: 14 pt grey, centred under the figure
     notes:                     everything after this line is speaker notes, verbatim
 
 The deck fails to build on grey or sub-18 pt text (`deck.require_clean`), and the CLI exits 1
 on any missing figure or movie, so a placeholder never reaches the room silently. Notes that
 contain `[DRAFT]` are listed after the build, and so is any line within 1% of wrapping
-(NEAR-WRAP, `deck.near_wraps`): there a render may not match PowerPoint.
+(NEAR-WRAP, `deck.near_wraps`): there a render may not match PowerPoint. Wrap checks measure in
+Carlito (Calibri's metrics); with any other face (a `theme:` template's) they are unverified, and
+the build says so (FONT).
+
+`rules: relaxed` is for a deck that will be read rather than presented (a poster-like handout, a
+lab-meeting data dump): the floor drops to 14 pt, grey text is allowed, and `caption:` works.
+Under the default rules a `caption:` raises.
+
+Timing: each slide's notes are counted at WPM (130) words a minute; `Report.timing` has every slide,
+the CLI prints the main deck's total (backup slides excluded) and, with `minutes:`, the slides with no
+notes and any over LONG_SLIDE_MIN (2.5) min. It never fails the build.
+
+Citations are looked up on Crossref (5 s timeout) and cached in the cache folder as JSON. Any failure
+(offline, unknown DOI) shows the DOI itself and is listed (CITE, `Report.cite_failed`); it never fails
+the build, and after one unreachable call the rest of the build uses the cache only.
+
+Screen readers: a slide's title is a text box, not a title placeholder (figlib uses PowerPoint's
+blank layout), so PowerPoint's accessibility checker reports every figlib slide as untitled, and a
+`title: none` slide has no title text at all. The slide name (from the heading) and the notes header
+carry it, but whether a screen reader announces the slide name has not been checked; a hidden or
+off-slide title placeholder was not added because nothing on Argo or CI can verify what PowerPoint
+and screen readers do with it.
 
 A PDF of a deck draws every animation layer at once. For a copy to send (a committee pre-read,
 Slack), build with `--handout` and render that: each `animation:` slide shows its final frame (the
@@ -71,6 +117,7 @@ since all layers at once IS their last click. Slides with no final frame are lis
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import re
 import shutil
@@ -84,7 +131,11 @@ from figlib import deck
 
 FIG_FRAC = 0.46               # `derivation:` slides: the figure's share of the content width
 DERIV_GAP = Inches(0.3)       # between the figure column and the equations
-FRONT_KEYS = {"author", "out", "root", "logo", "title_logo", "body_pt", "title_pt", "rule", "logo_on", "cache"}
+FRONT_KEYS = {"author", "out", "root", "logo", "title_logo", "body_pt", "title_pt", "rule", "logo_on", "cache",
+              "accent", "theme", "minutes", "rules"}
+LAYOUTS = ("split", "section", "statement", "full")
+WPM = 130                     # speaking rate for timing notes
+LONG_SLIDE_MIN = 2.5          # the CLI lists slides whose notes run longer than this
 STARTER = Path(__file__).resolve().parent / "starter"
 
 
@@ -97,6 +148,15 @@ class Report:
     drafts: list = field(default_factory=list)      # slide ids with [DRAFT] in their notes
     stacked: list = field(default_factory=list)     # handout: animated slides with no final frame
     near_wrap: list = field(default_factory=list)   # (slide id, text, width / box) within 1% of wrapping
+    timing: list = field(default_factory=list)      # (slide id, seconds): each slide's notes at WPM
+    minutes: float | None = None                    # the talk's target length (front matter `minutes:`)
+    cite_failed: list = field(default_factory=list)  # (slide id, DOI, why): shown as the DOI itself
+    unmeasured_fonts: list = field(default_factory=list)  # theme faces wrap checks can't measure (not Calibri)
+
+    @property
+    def talk_minutes(self) -> float:
+        """Main-deck notes at WPM; backup slides (B..) don't count."""
+        return sum(sec for sid, sec in self.timing if sid.startswith("S")) / 60
 
 
 def front_matter(text: str) -> tuple[dict, str]:
@@ -174,7 +234,11 @@ def parse(text: str) -> list[dict]:
             cur["no_title"] = True
         elif (k := re.match(r"^credit:\s*(.+)$", line)):
             cur["credit"] = k.group(1).strip()
-        elif (k := re.match(r"^(section|figure|side):\s*(.+)$", line)):
+        elif (k := re.match(r"^grid:\s*(.+)$", line)):
+            cur.setdefault("grid", []).append([x.strip() for x in k.group(1).split("|")])
+        elif (k := re.match(r"^cite:\s*(.+)$", line)):
+            cur.setdefault("cites", []).append(k.group(1).strip())
+        elif (k := re.match(r"^(section|figure|side|layout|table|alt|reveal|caption):\s*(.+)$", line)):
             cur[k.group(1)] = k.group(2).strip()
     return slides
 
@@ -196,29 +260,65 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
     cache = Path(cache_dir) if cache_dir is not None else (here / meta["cache"]).resolve() if "cache" in meta \
         else out.parent / "_generated"
     author = author if author is not None else meta.get("author", "")
-    missing, stacked = [], []
+    rules = meta.get("rules", "strict")
+    if rules not in ("strict", "relaxed"):
+        raise ValueError(f"front matter rules: {rules!r} (strict or relaxed)")
+    minutes = float(meta["minutes"]) if "minutes" in meta else None
+    missing, stacked, cite_failed = [], [], []
     if theme is None:
+        opts = {}
+        if "theme" in meta:
+            tpl = (here / meta["theme"]).resolve()
+            if not tpl.exists():
+                raise FileNotFoundError(f"front matter theme: {tpl} does not exist")
+            opts.update(deck.template_theme(tpl))
         logos = {k: root / meta[k] for k in ("logo", "title_logo") if k in meta}
         missing += [(k, meta[k]) for k, p in logos.items() if not p.exists()]   # slot shows; build fails
-        opts = {k: int(meta[k]) for k in ("body_pt", "title_pt") if k in meta}
+        opts.update({k: int(meta[k]) for k in ("body_pt", "title_pt") if k in meta})
         opts.update({k: meta[k] for k in ("rule", "logo_on") if k in meta})
+        if "accent" in meta:
+            if not re.fullmatch(r"#?[0-9A-Fa-f]{6}", meta["accent"]):
+                raise ValueError(f"front matter accent: {meta['accent']!r} (6 hex digits, e.g. F58025)")
+            opts["accent"] = meta["accent"].lstrip("#").upper()
         theme = deck.Theme(**logos, **opts)
+    floor = deck.RELAXED_MIN_PT if rules == "relaxed" else deck.MIN_BODY_PT
+    online = True               # after one unreachable Crossref call, the rest use the cache only
+
+    def cite_text(sid, doi):
+        nonlocal online
+        try:
+            return deck.citation(doi, cache, online=online).replace("*", "\\*")
+        except OSError as e:
+            online = False
+            cite_failed.append((sid, doi, str(e)))
+        except Exception as e:      # noqa: BLE001 -- unknown DOI, odd record: show the DOI, never fail
+            cite_failed.append((sid, doi, f"{type(e).__name__}: {e}"))
+        return doi.replace("*", "\\*")
 
     slides = parse(body)
     prs = deck.new_presentation()
     for s in slides:
         try:
-            _check_slide(s)
+            _check_slide(s, rules)
         except ValueError as e:
             raise ValueError(f"{s['id']}: {e}") from None
         notes = "\n".join(s["notes"]).strip()
+        layout = s.get("layout")
+        alt = deck.plain(s["alt"]) if "alt" in s else s["title"]
+        name = f"{s['id']} — {s['title']}"
         if s.get("section") == "title":
             slide = deck.title_slide(prs, theme, s["title_md"], author, name=s["id"])
+        elif layout == "section":
+            slide = deck.section_slide(prs, theme, s["title_md"], str(len(prs.slides) + 1), name=name)
+        elif layout == "statement":
+            slide = deck.statement_slide(prs, theme, s["title_md"], name=name)
         else:
             footer = str(len(prs.slides) + 1)
-            slide, box = deck.content_slide(prs, theme, s["title_md"], footer,
-                                            name=f"{s['id']} — {s['title']}",
-                                            show_title=not s.get("no_title"))
+            if layout == "full":
+                slide, box = deck.full_slide(prs, name=name)
+            else:
+                slide, box = deck.content_slide(prs, theme, s["title_md"], footer, name=name,
+                                                show_title=not s.get("no_title"))
             if "title_width" in s and not s.get("no_title"):
                 next(sh for sh in slide.shapes if sh.name == deck.TITLE_NAME).width = Inches(s["title_width"])
             if "tag" in s:
@@ -226,6 +326,15 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                 if s.get("no_title"):           # no title row to sit above: keep the figure below the tag
                     top = tb.top + tb.height + Inches(0.1)
                     box = (box[0], top, box[2], box[1] + box[3] - top)
+            cites = [cite_text(s["id"], d) for d in s.get("cites", [])]
+            credit_line = "; ".join(([s["credit"]] if "credit" in s else []) + cites)
+            if cites:                           # a citation line spans the slide: keep the content above it
+                top = deck.credit_top(theme, deck.credit_height(credit_line, deck.CITE_W))
+                box = (box[0], box[1], box[2], min(box[1] + box[3], top) - box[1])
+            text_box = None
+            if layout == "split":
+                box, text_box = deck.split_boxes(box)
+            clicks = []         # one list of shapes per click; a `+` line joins the previous click
             if "movies" in s:
                 # Equal columns, one per movie (+ one for `side:`); each label sits above its movie
                 # in ink at body size: it names the condition compared, so it is content, not caption.
@@ -258,7 +367,7 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                     return root / p if (root / p).exists() else man_path.parent / p
                 final = at(man["final"]) if man.get("final") else None
                 if handout and final is not None and final.exists():
-                    deck.add_figure(slide, final, box, cache)       # the last click, flat
+                    deck.set_alt(deck.add_figure(slide, final, box, cache), alt)     # the last click, flat
                     man = {"layers": []}
                 elif handout:
                     stacked.append(s["id"])
@@ -299,16 +408,20 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                                                     (left + fw + DERIV_GAP, top, w - fw - DERIV_GAP, h),
                                                     cache)
                     box = (left, top, fw, h)
+                if "caption" in s:              # its lines come off the bottom of the figure's box
+                    box = (box[0], box[1], box[2], box[3] - deck.caption_height(s["caption"], box[2]))
                 eq_box = box if eq is None else (box[0], eq.top, box[2], box[1] + box[3] - eq.top)
                 fig = root / s["figure"]
                 if fig.exists():
                     figpic = deck.add_figure(slide, fig, box, cache)
+                    deck.set_alt(figpic, alt)
                     if eq is not None and s.get("equation_x") is not None:
                         x = figpic.left + s["equation_x"] * figpic.width - eq.width / 2
                         eq.left = int(min(max(x, eq_box[0]), eq_box[0] + eq_box[2] - eq.width))
+                    if "caption" in s:
+                        deck.caption(slide, theme, s["caption"], figpic, box)
                 else:
                     missing.append((s["id"], s["figure"]))
-                clicks = []         # one list of shapes per click; a `+` line joins the previous click
                 for kind, b, join in s.get("builds", []):
                     if kind == "eq":
                         shapes = [eq]
@@ -327,30 +440,64 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                         clicks[-1].extend(shapes)
                     else:
                         clicks.append(shapes)
-                if all(len(c) == 1 for c in clicks):
-                    deck.build_on_click(slide, [c[0] for c in clicks], dur_ms=100)
-                else:               # several fades on one click
-                    deck.animate(slide, [[[("in", shp, 100) for shp in c]] for c in clicks],
-                                 slide_w=prs.slide_width, slide_h=prs.slide_height)
-            elif s["bullets"]:
-                deck.bullets(slide, box, s["bullets"], theme)
-            if "credit" in s:
-                deck.credit(slide, theme, s["credit"])
+            elif "grid" in s:
+                cells = deck.grid_cells(box, [len(row) for row in s["grid"]])
+                for row, row_boxes in zip(s["grid"], cells):
+                    for path, cell in zip(row, row_boxes):
+                        if (root / path).exists():
+                            deck.set_alt(deck.add_figure(slide, root / path, cell, cache), alt)
+                        else:
+                            missing.append((s["id"], path))
+            elif "table" in s:
+                src = root / s["table"]
+                if src.exists():
+                    with open(src, newline="", encoding="utf-8-sig") as f:
+                        rows = [r for r in csv.reader(f) if any(c.strip() for c in r)]
+                    try:
+                        deck.add_table(slide, box, rows, theme, min_pt=floor)
+                    except ValueError as e:
+                        raise ValueError(f"{s['id']}: {s['table']}: {e}") from None
+                else:
+                    missing.append((s["id"], s["table"]))
+            if s["bullets"] and (text_box is not None or not any(
+                    k in s for k in ("movies", "animation", "figure", "grid", "table"))):
+                if s.get("reveal") == "bullets":
+                    clicks += [[tb] for tb in deck.bullet_stack(slide, text_box or box, s["bullets"], theme)]
+                else:
+                    deck.bullets(slide, text_box or box, s["bullets"], theme)
+            if credit_line:                     # one line: the credit, then the citations
+                deck.credit(slide, theme, credit_line, width=deck.CITE_W if cites else deck.CREDIT_W)
+            if all(len(c) == 1 for c in clicks):
+                deck.build_on_click(slide, [c[0] for c in clicks], dur_ms=100)
+            else:               # several fades on one click
+                deck.animate(slide, [[[("in", shp, 100) for shp in c]] for c in clicks],
+                             slide_w=prs.slide_width, slide_h=prs.slide_height)
         deck.set_notes(slide, f"{s['id']} — {s['title']}\n\n{notes}")
 
-    deck.require_clean(prs)
+    deck.require_clean(prs, min_pt=floor, grey_ok=rules == "relaxed")
     near = [(slides[i]["id"], text, r) for i, text, r in deck.near_wraps(prs)]
     out.parent.mkdir(parents=True, exist_ok=True)
     prs.save(out)
     n_main = sum(s["id"].startswith("S") for s in slides)
     return Report(out=out, main=n_main, backup=len(slides) - n_main, missing=missing,
                   drafts=[s["id"] for s in slides if "[DRAFT]" in "\n".join(s["notes"])], stacked=stacked,
-                  near_wrap=near)
+                  near_wrap=near, minutes=minutes, cite_failed=cite_failed,
+                  timing=[(s["id"], len("\n".join(s["notes"]).split()) / WPM * 60) for s in slides],
+                  unmeasured_fonts=[f for f in dict.fromkeys((theme.heading_font, theme.font)) if f != "Calibri"])
 
 
-def _check_slide(s: dict) -> None:
+# outline key for each parsed field, for error messages
+_KEY = {"figure": "figure:", "grid": "grid:", "table": "table:", "movies": "movie:", "animation": "animation:",
+        "bullets": "- bullets", "equation": "equation:", "derivation": "derivation:", "eqparts": "eqpart:",
+        "builds": "build:", "tag": "tag:", "credit": "credit:", "cites": "cite:", "caption": "caption:",
+        "alt": "alt:", "side": "side:", "title_width": "title_width:", "no_title": "title: none",
+        "reveal": "reveal:"}
+
+
+def _check_slide(s: dict, rules: str = "strict") -> None:
     """Raise on what would otherwise fail deep in the build, or be dropped silently."""
-    for text in s["bullets"] + [s.get("tag", ""), s.get("credit", "")] + [m[0] for m in s.get("movies", [])]:
+    for text in s["bullets"] + [s.get("tag", ""), s.get("credit", ""), s.get("caption", ""), s.get("alt", "")] \
+            + [m[0] for m in s.get("movies", [])]:
         deck.runs(text)                                  # an unclosed * or a ** raises here
     if "eqparts" in s and "figure" not in s and "animation" not in s:
         raise ValueError("`eqpart:` needs a `figure:` or `animation:` on the slide")
@@ -360,6 +507,37 @@ def _check_slide(s: dict) -> None:
             raise ValueError(f"`dim:` {b} names a piece outside the {n} `eqpart:` lines (0-based)")
     if "equation" in s and "eqparts" in s:
         raise ValueError("`equation:` and `eqpart:` on one slide")
+    has = [k for k in _KEY if s.get(k)]
+    layout = s.get("layout")
+    if layout is not None and layout not in LAYOUTS:
+        raise ValueError(f"`layout: {layout}` (layouts: {', '.join(LAYOUTS)})")
+    if layout in ("section", "statement") and has:
+        raise ValueError(f"`layout: {layout}` shows the title alone; it has {', '.join(_KEY[k] for k in has)}")
+    if layout == "full":
+        extra = [k for k in has if k not in ("figure", "builds", "alt", "no_title")]
+        if "figure" not in s or extra:
+            raise ValueError("`layout: full` is one `figure:` (+ `build:` layers, `alt:`) and nothing else"
+                             + (f"; it has {', '.join(_KEY[k] for k in extra)}" if extra else ""))
+        if any(kind != "fig" for kind, _, _ in s.get("builds", [])):
+            raise ValueError("`layout: full` takes `build:` layers only, not equations or `dim:`")
+    if layout == "split":
+        if "figure" not in s or not s["bullets"]:
+            raise ValueError("`layout: split` needs a `figure:` and `- ` bullets")
+        if extra := [k for k in ("derivation", "movies", "animation", "grid", "table") if s.get(k)]:
+            raise ValueError(f"`layout: split` can't hold {', '.join(_KEY[k] for k in extra)}")
+    content = [k for k in ("figure", "grid", "table", "movies", "animation") if s.get(k)]
+    if len(content) > 1 and set(content) & {"grid", "table"}:
+        raise ValueError(f"one of {', '.join(_KEY[k] for k in content)} per slide")
+    if s["bullets"] and set(content) & {"grid", "table"}:
+        raise ValueError("bullets show only beside `figure:` (`layout: split`) or alone, not with a grid or table")
+    if "reveal" in s and (s["reveal"] != "bullets" or not s["bullets"]):
+        raise ValueError(f"`reveal: {s['reveal']}`: the only reveal is `reveal: bullets`, on a slide with `- ` bullets")
+    if "caption" in s:
+        if rules != "relaxed":
+            raise ValueError("`caption:` is grey secondary text, which the default rules forbid: say it, put it "
+                             "in the notes, or set `rules: relaxed` in the front matter")
+        if "figure" not in s:
+            raise ValueError("`caption:` goes under a `figure:`")
 
 
 def _runs_of(idx: list[int]) -> list[list[int]]:
@@ -408,6 +586,19 @@ def main(argv=None) -> int:
     for sid, text, ratio in r.near_wrap:
         print(f"  NEAR-WRAP {sid}: {text[:60]!r} is {abs(ratio - 1) * 100:.1f}% from wrapping"
               " -- renders can disagree with PowerPoint here; shorten it or check in PowerPoint")
+    for face in r.unmeasured_fonts:
+        print(f"  FONT {face}: wrap checks (NEAR-WRAP, reveal stacking, table fit) measure in Carlito, i.e."
+              f" Calibri's metrics, so they are unverified for {face}")
+    target = f" (target {r.minutes:g} min)" if r.minutes is not None else ""
+    print(f"  timing: {r.talk_minutes:.1f} min of main-deck notes at {WPM} wpm{target}")
+    if r.minutes is not None:
+        if silent := [sid for sid, sec in r.timing if sec == 0]:
+            print(f"  no notes: {', '.join(silent)}")
+        for sid, sec in r.timing:
+            if sec > LONG_SLIDE_MIN * 60:
+                print(f"  LONG {sid}: {sec / 60:.1f} min of notes (over {LONG_SLIDE_MIN:g})")
+    for sid, doi, why in r.cite_failed:
+        print(f"  CITE {sid}: {doi} shown as the DOI ({why})")
     for sid, f in r.missing:
         print(f"  MISSING {sid}: {f}")
     return 1 if r.missing else 0

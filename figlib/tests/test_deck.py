@@ -419,3 +419,199 @@ def test_diff_reports_hand_edits_and_ignores_title_geometry(tmp_path, svg_file):
     assert notes.detail == "-second line\n+changed line"
     assert deck.diff(built, built) == []
     assert "no differences" in deck.format_diff([])
+
+
+# --------------------------------------------------------------------------- theme, layouts, tables, citations
+
+def _template(path, accent='<a:srgbClr val="1f6fb2"/>', major="Aptos Display", minor="Aptos"):
+    """A minimal .potx: just the theme part template_theme reads."""
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    xml = (f'<a:theme xmlns:a="{a}" name="T"><a:themeElements><a:clrScheme name="C">'
+           f'<a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:accent1>{accent}</a:accent1>'
+           f'</a:clrScheme><a:fontScheme name="F"><a:majorFont><a:latin typeface="{major}"/></a:majorFont>'
+           f'<a:minorFont><a:latin typeface="{minor}"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>')
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("ppt/theme/theme1.xml", xml)
+    return path
+
+
+def test_default_accent_is_neutral_ink2():
+    from figlib.palette import ROLE
+    assert deck.Theme().accent == ROLE["ink_2"].lstrip("#").upper() == "52514E"
+    assert deck.PRINCETON_ORANGE == "F58025"
+    assert deck.Theme().heading_font == "Calibri" and deck.Theme(title_font="X").heading_font == "X"
+
+
+def test_template_theme_reads_accent1_and_fonts(tmp_path):
+    t = deck.template_theme(_template(tmp_path / "a.potx"))
+    assert t == {"accent": "1F6FB2", "title_font": "Aptos Display", "font": "Aptos"}
+    sys_clr = deck.template_theme(_template(tmp_path / "b.pptx", accent='<a:sysClr val="x" lastClr="aa0000"/>'))
+    assert sys_clr["accent"] == "AA0000"
+    (tmp_path / "c.potx").write_text("not a zip")
+    with pytest.raises(ValueError, match="not a PowerPoint template"):
+        deck.template_theme(tmp_path / "c.potx")
+
+
+def test_split_and_grid_geometry():
+    box = (Inches(0.5), Inches(1.6), Inches(12), Inches(5))
+    fig, txt = deck.split_boxes(box)
+    assert fig[2] == int(box[2] * deck.SPLIT_FIG_FRAC) and txt[0] == fig[0] + fig[2] + deck.SPLIT_GAP
+    assert txt[0] + txt[2] == box[0] + box[2] and fig[3] == txt[3] == box[3]
+    rows = deck.grid_cells(box, [3, 2])
+    sizes = {(c[2], c[3]) for r in rows for c in r}
+    assert len(sizes) == 1                                                 # every cell the same size
+    (a, b, c), (d, e) = rows
+    assert b[0] - (a[0] + a[2]) == deck.GRID_GAP and d[1] - (a[1] + a[3]) == deck.GRID_GAP
+    assert abs((d[0] - a[0]) - (c[0] + c[2] - e[0] - e[2])) <= 2           # the short row is centred
+
+
+def test_layout_slides_and_alt_text():
+    theme = deck.Theme()
+    prs = deck.new_presentation()
+    sec = deck.section_slide(prs, theme, "Part two", "3", name="S03")
+    stm = deck.statement_slide(prs, theme, "Import beats diffusion", name="S04")
+    full, box = deck.full_slide(prs, name="S05")
+    assert box == (0, 0, deck.SLIDE_W, deck.SLIDE_H) and len(full.shapes) == 0
+    assert {sh.name for sh in stm.shapes} == {deck.TITLE_NAME}             # nothing else: no rule, no footer
+    assert deck.FOOTER_NAME in {sh.name for sh in sec.shapes}
+    title = next(sh for sh in sec.shapes if sh.name == deck.TITLE_NAME)
+    assert title.text_frame.paragraphs[0].runs[0].font.size == Pt(deck.SECTION_PT)
+    assert deck.lint_deck(prs) == []
+    assert deck._title_shape(stm).text_frame.text == "Import beats diffusion"
+
+
+def test_set_alt(tmp_path, svg_file):
+    prs, s, box = _deck_with_content(deck.Theme())
+    pic = deck.add_figure(s, svg_file, box, tmp_path)
+    deck.set_alt(pic, "A blue bar")
+    assert pic._element.nvPicPr.cNvPr.get("descr") == "A blue bar"
+
+
+def test_bullet_stack_matches_one_box_spacing():
+    theme = deck.Theme()
+    prs, s, box = _deck_with_content(theme)
+    long = "a bullet long enough to wrap onto a second line in a narrow column of text, and then some"
+    narrow = (box[0], box[1], Inches(6), box[3])
+    tbs = deck.bullet_stack(s, narrow, ["short", long, "last"], theme)
+    lh = Pt(theme.body_pt * deck.LINE_EM)
+    assert deck.text_lines("•  " + long, theme.body_pt, Inches(6)) == 2
+    assert tbs[1].top - tbs[0].top == int(lh) + deck.BULLET_SPACE_AFTER
+    assert tbs[2].top - tbs[1].top == int(2 * lh) + deck.BULLET_SPACE_AFTER
+    assert tbs[1].height == int(2 * lh) + 2 * deck.INSET
+    assert deck.lint_deck(prs) == []
+
+
+def test_table_fits_bold_header_numbers_right_and_lints():
+    theme = deck.Theme()
+    prs, s, box = _deck_with_content(theme)
+    gf = deck.add_table(s, box, [["Cargo", "*K*d (nM)"], ["Alpha", "12"], ["Beta", "3.5"]], theme)
+    cells = [[c for c in r.cells] for r in gf.table.rows]
+    run = lambda c: c.text_frame.paragraphs[0].runs[0]                      # noqa: E731
+    assert run(cells[0][0]).font.bold and not run(cells[1][0]).font.bold
+    assert run(cells[1][0]).font.size == Pt(theme.body_pt) and str(run(cells[1][0]).font.color.rgb) == theme.ink
+    assert cells[1][1].text_frame.paragraphs[0].alignment == deck.PP_ALIGN.RIGHT
+    assert cells[1][0].text_frame.paragraphs[0].alignment == deck.PP_ALIGN.LEFT
+    assert run(cells[0][1]).font.italic                                    # *K* is an italic run
+    assert not gf.table.first_row and not gf.table.horz_banding
+    assert gf.left >= box[0] and gf.left + gf.width <= box[0] + box[2]
+    assert deck.lint_deck(prs) == []
+    run(cells[1][0]).font.size = Pt(12)                                    # lint now sees table cells
+    assert any("12pt" in e for e in deck.lint_deck(prs))
+
+
+def test_table_steps_down_then_raises():
+    theme = deck.Theme()
+    prs, s, box = _deck_with_content(theme)
+    rows = [["h"]] + [[str(i)] for i in range(12)]                         # 13 rows: too tall at 22 pt
+    gf = deck.add_table(s, box, rows, theme)
+    pt = gf.table.cell(1, 0).text_frame.paragraphs[0].runs[0].font.size.pt
+    assert deck.MIN_BODY_PT <= pt < theme.body_pt
+    with pytest.raises(ValueError, match="at 18 pt"):
+        deck.add_table(s, box, [["h"]] + [[str(i)] for i in range(30)], theme)
+    with pytest.raises(ValueError, match="row 2 has 1 cells"):
+        deck.add_table(s, box, [["a", "b"], ["c"]], theme)
+
+
+def test_caption_fails_strict_lint_and_passes_relaxed(tmp_path, svg_file):
+    theme = deck.Theme()
+    prs, s, box = _deck_with_content(theme)
+    pic = deck.add_figure(s, svg_file, box, tmp_path)
+    cap = deck.caption(s, theme, "n = 3 embryos", pic, box)
+    assert cap.top >= pic.top + pic.height
+    assert deck.lint_deck(prs)                                             # grey and 14 pt
+    assert deck.lint_deck(prs, min_pt=deck.RELAXED_MIN_PT, grey_ok=True) == []
+
+
+RECORD = {"author": [{"family": "Smith"}, {"family": "Jones"}, {"family": "Wu"}],
+          "container-title": ["Nature"], "short-container-title": ["Nature"],
+          "issued": {"date-parts": [[2013, 7, 31]]}}
+
+
+def test_citation_formats_and_caches(tmp_path, monkeypatch):
+    calls = []
+
+    def fake(doi):
+        calls.append(doi)
+        return {"10.1/three": RECORD,
+                "10.1/two": {**RECORD, "author": RECORD["author"][:2]},
+                "10.1/one": {**RECORD, "author": [{"name": "A Consortium"}]},
+                "10.1101/pre": {"author": RECORD["author"], "container-title": [],
+                                "institution": [{"name": "bioRxiv"}], "issued": {"date-parts": [[2021, 10, 4]]}},
+                "10.1/none": {"title": ["no authors"]}}[doi]
+    monkeypatch.setattr(deck, "_crossref_get", fake)
+    assert deck.citation("https://doi.org/10.1/three", tmp_path) == "Smith et al., Nature 2013"
+    assert deck.citation("10.1/two", tmp_path) == "Smith and Jones, Nature 2013"
+    assert deck.citation("doi:10.1/one", tmp_path) == "A Consortium, Nature 2013"
+    assert deck.citation("10.1101/pre", tmp_path) == "Smith et al., bioRxiv 2021"
+    assert deck.citation("10.1/three", tmp_path) == "Smith et al., Nature 2013"
+    assert calls.count("10.1/three") == 1                                  # second time from the cache
+    assert (tmp_path / "crossref" / "10.1_three.json").exists()
+    with pytest.raises(LookupError, match="no author"):
+        deck.citation("10.1/none", tmp_path)
+    with pytest.raises(OSError, match="not cached"):
+        deck.citation("10.1/new", tmp_path, online=False)
+
+
+def test_crossref_get_classifies_failures_and_never_hangs(monkeypatch):
+    import io
+    import time
+    import urllib.error
+    import urllib.request
+    monkeypatch.setattr(deck, "CROSSREF_TIMEOUT", 0.3)
+
+    def slow(req, timeout):
+        time.sleep(5)
+    monkeypatch.setattr(urllib.request, "urlopen", slow)
+    t0 = time.time()
+    with pytest.raises(OSError, match="timed out"):
+        deck._crossref_get("10.1/x")
+    assert time.time() - t0 < 2
+
+    def missing(req, timeout):
+        assert "figlib/" in req.get_header("User-agent") and "+https://github.com/" in req.get_header("User-agent")
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b""))
+    monkeypatch.setattr(urllib.request, "urlopen", missing)
+    with pytest.raises(LookupError, match="HTTP 404"):
+        deck._crossref_get("10.1/x")
+
+    def offline(req, timeout):
+        raise urllib.error.URLError("Name or service not known")
+    monkeypatch.setattr(urllib.request, "urlopen", offline)
+    with pytest.raises(OSError, match="unreachable"):
+        deck._crossref_get("10.1/x")
+
+
+def test_long_credit_line_grows_upward_off_the_rule():
+    theme = deck.Theme()
+    prs, s, _ = _deck_with_content(theme)
+    short = deck.credit(s, theme, "Credit: A. Person")
+    assert short.height == deck.CREDIT_H and short.top + short.height == deck.SLIDE_H - Inches(0.5)
+    long = deck.credit(s, theme, "; ".join(["Smith et al., J. Imaginary Results 2020"] * 5), width=deck.CITE_W)
+    assert long.height > deck.CREDIT_H and long.top + long.height == deck.SLIDE_H - Inches(0.5)
+
+
+def test_template_theme_reads_a_real_pptx(tmp_path):
+    from pptx import Presentation
+    Presentation().save(tmp_path / "default.pptx")
+    t = deck.template_theme(tmp_path / "default.pptx")
+    assert set(t) == {"accent", "font", "title_font"} and len(t["accent"]) == 6
