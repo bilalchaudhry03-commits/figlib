@@ -29,7 +29,31 @@ jobs:
         run: python -m playwright install chromium
       - name: Install LibreOffice (macOS)
         if: runner.os == 'macOS'
-        run: brew install --cask libreoffice
+        # Not `brew install --cask libreoffice`: TDF's mirrors disagreed about the 26.8.3 macOS dmg (fcix
+        # and osuosl served a 300,731,117-byte file; the master and the rest 299,927,705 bytes, sha256
+        # de9432...), and Homebrew takes whichever mirror the redirect picks: checksum failures on
+        # 2026-11-30 and 12-01. So: the latest stable version, the master's published checksum, and each
+        # mirror in the metalink in turn until one serves that exact file.
+        run: |
+          stable=https://download.documentfoundation.org/libreoffice/stable
+          ver=$(curl -fsSL "$stable/" | python -c "import re, sys; print(max(re.findall(r'href=\"([0-9][0-9.]*)/\"', sys.stdin.read()), key=lambda v: tuple(map(int, v.split('.')))))")
+          base=$stable/$ver/mac/aarch64
+          dmg=LibreOffice_${ver}_MacOS_aarch64.dmg
+          want=$(curl -fsSL "$base/$dmg.sha256" | cut -d' ' -f1)
+          echo "LibreOffice $ver, expected sha256 $want"
+          ok=
+          for url in $(curl -fsSL "$base/$dmg.meta4" | grep -oE '<url[^>]*>[^<]+' | sed 's/<url[^>]*>//' | grep -F "/$dmg"); do
+            echo "trying $url"
+            curl -fsSL --retry 2 -o lo.dmg "$url" || continue
+            got=$(shasum -a 256 lo.dmg | cut -d' ' -f1)
+            if [ "$got" = "$want" ]; then ok=1; break; fi
+            echo "  wrong file on this mirror (sha256 $got)"
+          done
+          [ -n "$ok" ] || { echo "no mirror served the published file"; exit 1; }
+          hdiutil attach -nobrowse -quiet -mountpoint /Volumes/LibreOffice lo.dmg
+          cp -R /Volumes/LibreOffice/LibreOffice.app /Applications/
+          hdiutil detach -quiet /Volumes/LibreOffice
+          rm lo.dmg
       - name: Install LibreOffice (Windows)
         if: runner.os == 'Windows'
         run: choco install libreoffice-fresh -y --no-progress
