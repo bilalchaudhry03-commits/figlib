@@ -72,12 +72,13 @@ under the heading:
     table: data.csv            a native table: first row the bold header, theme font and ink, numeric
                                columns right-aligned; one line per cell, body size stepping down to the
                                rules' floor (18 pt strict, 14 relaxed); a table that can't fit raises
-    alt: A bar chart of ...    the figure's alt text (screen readers). Default: the slide's title. Set on
+    alt: A bar chart of ...    the figure's alt text (screen readers; `*...*` dropped). Default: the title. Set on
                                `figure:`, every `grid:` cell and a handout's final frame; build layers,
                                equations and movies keep python-pptx's (their file name)
-    cite: 10.1038/nature12373  (repeatable) "Author et al., Journal Year" (one author: "Author, ...", two:
+    cite: 10.1234/example.5678 (repeatable) "Author et al., Journal Year" (one author: "Author, ...", two:
                                "A and B, ...") on one line bottom left in ink, 18 pt, joined by "; ",
-                               after `credit:` on the same line; the content box stops above it
+                               after `credit:` on the same line (a line too long wraps upward); the
+                               content box stops above it. `credit:` alone sits over the figure, as before
     caption: n = 3 embryos     `rules: relaxed` only: 14 pt grey, centred under the figure
     notes:                     everything after this line is speaker notes, verbatim
 
@@ -303,7 +304,7 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
             raise ValueError(f"{s['id']}: {e}") from None
         notes = "\n".join(s["notes"]).strip()
         layout = s.get("layout")
-        alt = s.get("alt", s["title"])
+        alt = deck.plain(s["alt"]) if "alt" in s else s["title"]
         name = f"{s['id']} — {s['title']}"
         if s.get("section") == "title":
             slide = deck.title_slide(prs, theme, s["title_md"], author, name=s["id"])
@@ -326,8 +327,10 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                     top = tb.top + tb.height + Inches(0.1)
                     box = (box[0], top, box[2], box[1] + box[3] - top)
             cites = [cite_text(s["id"], d) for d in s.get("cites", [])]
+            credit_line = "; ".join(([s["credit"]] if "credit" in s else []) + cites)
             if cites:                           # a citation line spans the slide: keep the content above it
-                box = (box[0], box[1], box[2], min(box[1] + box[3], deck.credit_top(theme)) - box[1])
+                top = deck.credit_top(theme, deck.credit_height(credit_line, deck.CITE_W))
+                box = (box[0], box[1], box[2], min(box[1] + box[3], top) - box[1])
             text_box = None
             if layout == "split":
                 box, text_box = deck.split_boxes(box)
@@ -462,9 +465,8 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                     clicks += [[tb] for tb in deck.bullet_stack(slide, text_box or box, s["bullets"], theme)]
                 else:
                     deck.bullets(slide, text_box or box, s["bullets"], theme)
-            if "credit" in s or cites:          # one line: the credit, then the citations
-                deck.credit(slide, theme, "; ".join(([s["credit"]] if "credit" in s else []) + cites),
-                            width=deck.CITE_W if cites else deck.CREDIT_W)
+            if credit_line:                     # one line: the credit, then the citations
+                deck.credit(slide, theme, credit_line, width=deck.CITE_W if cites else deck.CREDIT_W)
             if all(len(c) == 1 for c in clicks):
                 deck.build_on_click(slide, [c[0] for c in clicks], dur_ms=100)
             else:               # several fades on one click

@@ -269,7 +269,7 @@ layout: statement
 ### S03 · Edge to edge
 layout: full
 figure: fig.svg
-alt: A blue rectangle
+alt: A blue *rectangle*
 
 ### S04 · Figure and bullets
 layout: split

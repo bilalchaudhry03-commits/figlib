@@ -342,15 +342,23 @@ CREDIT_H, CREDIT_W = Inches(0.4), Inches(6)
 CITE_W = SLIDE_W - Inches(0.6)      # a citation line: from the credit's left edge to the right margin
 
 
-def credit_top(theme: Theme) -> int:
-    """Top of the credit line's box: keep a figure above this to keep it out from under the line."""
-    return SLIDE_H - (Inches(0.42) if theme.rule == "band" else Inches(0.5)) - CREDIT_H
+def credit_height(line: str, width=CREDIT_W) -> int:
+    """CREDIT_H for a line that fits `width`; one line height (LINE_EM) more per extra wrapped line."""
+    return CREDIT_H + (text_lines(line, 18, width) - 1) * int(Pt(18 * LINE_EM))
+
+
+def credit_top(theme: Theme, height: int = CREDIT_H) -> int:
+    """Top of the credit line's box (`height` from `credit_height`): keep a figure above this to keep
+    it out from under the line."""
+    return SLIDE_H - (Inches(0.42) if theme.rule == "band" else Inches(0.5)) - height
 
 
 def credit(slide, theme: Theme, line: str, *, width=CREDIT_W):
     """A credit line ("Credit: A. Person") in ink at 18 pt, bottom left, standing on the footer rule
-    (or band). Add it after the figure so it sits on top."""
-    return _text(slide, (Inches(0.1), credit_top(theme), width, CREDIT_H), line, pt=18,
+    (or band). Add it after the figure so it sits on top. A line too long for `width` grows upward,
+    a line at a time, rather than wrapping onto the rule."""
+    h = credit_height(line, width)
+    return _text(slide, (Inches(0.1), credit_top(theme, h), width, h), line, pt=18,
                  color=theme.ink, font=theme.font, name="figlib-credit", markup=True)
 
 

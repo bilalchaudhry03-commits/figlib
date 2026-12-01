@@ -542,7 +542,7 @@ def test_caption_fails_strict_lint_and_passes_relaxed(tmp_path, svg_file):
     assert deck.lint_deck(prs, min_pt=deck.RELAXED_MIN_PT, grey_ok=True) == []
 
 
-RECORD = {"author": [{"family": "Kucsko"}, {"family": "Maurer"}, {"family": "Yao"}],
+RECORD = {"author": [{"family": "Smith"}, {"family": "Jones"}, {"family": "Wu"}],
           "container-title": ["Nature"], "short-container-title": ["Nature"],
           "issued": {"date-parts": [[2013, 7, 31]]}}
 
@@ -559,11 +559,11 @@ def test_citation_formats_and_caches(tmp_path, monkeypatch):
                                 "institution": [{"name": "bioRxiv"}], "issued": {"date-parts": [[2021, 10, 4]]}},
                 "10.1/none": {"title": ["no authors"]}}[doi]
     monkeypatch.setattr(deck, "_crossref_get", fake)
-    assert deck.citation("https://doi.org/10.1/three", tmp_path) == "Kucsko et al., Nature 2013"
-    assert deck.citation("10.1/two", tmp_path) == "Kucsko and Maurer, Nature 2013"
+    assert deck.citation("https://doi.org/10.1/three", tmp_path) == "Smith et al., Nature 2013"
+    assert deck.citation("10.1/two", tmp_path) == "Smith and Jones, Nature 2013"
     assert deck.citation("doi:10.1/one", tmp_path) == "A Consortium, Nature 2013"
-    assert deck.citation("10.1101/pre", tmp_path) == "Kucsko et al., bioRxiv 2021"
-    assert deck.citation("10.1/three", tmp_path) == "Kucsko et al., Nature 2013"
+    assert deck.citation("10.1101/pre", tmp_path) == "Smith et al., bioRxiv 2021"
+    assert deck.citation("10.1/three", tmp_path) == "Smith et al., Nature 2013"
     assert calls.count("10.1/three") == 1                                  # second time from the cache
     assert (tmp_path / "crossref" / "10.1_three.json").exists()
     with pytest.raises(LookupError, match="no author"):
@@ -599,3 +599,19 @@ def test_crossref_get_classifies_failures_and_never_hangs(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", offline)
     with pytest.raises(OSError, match="unreachable"):
         deck._crossref_get("10.1/x")
+
+
+def test_long_credit_line_grows_upward_off_the_rule():
+    theme = deck.Theme()
+    prs, s, _ = _deck_with_content(theme)
+    short = deck.credit(s, theme, "Credit: A. Person")
+    assert short.height == deck.CREDIT_H and short.top + short.height == deck.SLIDE_H - Inches(0.5)
+    long = deck.credit(s, theme, "; ".join(["Smith et al., J. Imaginary Results 2020"] * 5), width=deck.CITE_W)
+    assert long.height > deck.CREDIT_H and long.top + long.height == deck.SLIDE_H - Inches(0.5)
+
+
+def test_template_theme_reads_a_real_pptx(tmp_path):
+    from pptx import Presentation
+    Presentation().save(tmp_path / "default.pptx")
+    t = deck.template_theme(tmp_path / "default.pptx")
+    assert set(t) == {"accent", "font", "title_font"} and len(t["accent"]) == 6
