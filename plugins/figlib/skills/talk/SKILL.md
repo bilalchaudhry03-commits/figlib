@@ -29,13 +29,40 @@ say so rather than skipping it.
 
 ## Starting a talk
 
-1. **Storyline first, before any figure.** Ask for (or draft and confirm) the talk's audience,
-   length and the 5–15 claims it makes, one per slide. Each slide title is a claim the audience
-   should walk away with ("Larger proteins enter the nucleus more slowly"), not a topic ("Results").
-2. Scaffold: `python -m figlib.outline --starter <folder>` copies a five-slide starter (outline,
-   a figcheck'd matplotlib script, a click-by-click schematic). Replace its slides with the storyline;
-   keep the front matter (`author:`; `logo:` only if they have one).
-3. Write each slide's speaker notes under `notes:` as you go: what to say, numbers, caveats.
+**Intake, before any slide.** Ask these together, in one message, and offer a guess for each from
+what you already know so the user can just confirm. Don't build until you have answers to 1–4:
+
+1. **Audience and setting**: who is in the room (committee, lab, conference, non-specialists), and
+   in person or recorded.
+2. **Length**: minutes of talking, plus questions. It goes in the front matter as `minutes:`.
+3. **The one sentence**: what should someone who slept through the middle still repeat afterwards?
+   If the user can't say it yet, draft three candidates and ask them to pick.
+4. **Material**: an existing deck, a paper or draft, figures, data, scripts. An existing .pptx is
+   imported, not redrawn: `python -m figlib.importer old.pptx -o talk/` writes an outline with
+   its titles, notes and pictures (it lists what it couldn't place).
+5. **Template and look**: a lab or institution template (`theme: template.pptx` in the front
+   matter takes its accent colour and fonts), a logo, colours that must match earlier talks.
+6. **Fixed points**: slides that must appear (funding, collaborators, a required aims slide) and
+   anything they don't want shown.
+
+**Then the skeleton, as an outline, before figures.** Write titles only, one claim per slide, and
+show it to the user as a numbered list before doing any figure work. The usual shape:
+
+- **Hook** (1 slide): the question, in the audience's terms.
+- **Why it's open** (1–2 slides): what is known, and the gap.
+- **Approach** (1–2 slides): how you attack it; one schematic, not a methods list.
+- **Results** (2–4 slides): one claim each, each title stating the finding.
+- **So what** (1 slide): the one sentence from intake, as the title.
+- **Backup** (`B01` …): the questions you expect, answered in advance.
+
+Budget about 1–1.5 minutes per main slide; at `minutes: 15` that is 10–14 main slides. Each title
+is a claim the audience should walk away with ("Larger proteins enter the nucleus more slowly"), not
+a topic ("Results").
+
+**Then build.** `python -m figlib.outline --starter <folder>` copies a five-slide starter (outline, a
+figcheck'd matplotlib script, a click-by-click schematic) if you're starting from nothing; replace
+its slides with the skeleton. Write each slide's speaker notes under `notes:` as you go (what to
+say, numbers, caveats): they are also what the build's timing estimate counts.
 
 ## The format
 
