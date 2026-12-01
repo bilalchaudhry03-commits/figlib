@@ -87,7 +87,9 @@ on any missing figure or movie, so a placeholder never reaches the room silently
 contain `[DRAFT]` are listed after the build, and so is any line within 1% of wrapping
 (NEAR-WRAP, `deck.near_wraps`): there a render may not match PowerPoint. Wrap checks measure in
 Carlito (Calibri's metrics); with any other face (a `theme:` template's) they are unverified, and
-the build says so (FONT).
+the build says so (FONT). Every placed figure is measured as it will be shown: SMALL lists one
+whose smallest label falls below 9 pt at its placed size (`figlib.slot`), SIZE? an SVG whose type
+size can't be read (text drawn as outlines).
 
 `rules: relaxed` is for a deck that will be read rather than presented (a poster-like handout, a
 lab-meeting data dump): the floor drops to 14 pt, grey text is allowed, and `caption:` works.
@@ -127,7 +129,7 @@ from pathlib import Path
 
 from pptx.util import Inches
 
-from figlib import deck
+from figlib import deck, slot
 
 FIG_FRAC = 0.46               # `derivation:` slides: the figure's share of the content width
 DERIV_GAP = Inches(0.3)       # between the figure column and the equations
@@ -152,6 +154,8 @@ class Report:
     minutes: float | None = None                    # the talk's target length (front matter `minutes:`)
     cite_failed: list = field(default_factory=list)  # (slide id, DOI, why): shown as the DOI itself
     unmeasured_fonts: list = field(default_factory=list)  # theme faces wrap checks can't measure (not Calibri)
+    small: list = field(default_factory=list)       # (slide id, message): figure type below 9 pt as placed
+    unsized: list = field(default_factory=list)     # (slide id, file): an SVG whose type size couldn't be read
 
     @property
     def talk_minutes(self) -> float:
@@ -264,7 +268,15 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
     if rules not in ("strict", "relaxed"):
         raise ValueError(f"front matter rules: {rules!r} (strict or relaxed)")
     minutes = float(meta["minutes"]) if "minutes" in meta else None
-    missing, stacked, cite_failed = [], [], []
+    missing, stacked, cite_failed, small, unsized = [], [], [], [], []
+
+    def sized(sid, pic, path):
+        """The type size `pic` shows `path` at: below the floor -> SMALL; an SVG we can't read -> unsized."""
+        if (m := slot.check_placed(pic, path)):
+            small.append((sid, m))
+        elif Path(path).suffix == ".svg" and slot.min_effective_pt(path, pic.width) is None:
+            unsized.append((sid, Path(path).name))
+        return pic
     if theme is None:
         opts = {}
         if "theme" in meta:
@@ -355,7 +367,7 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                     elif poster:
                         deck.add_movie(slide, src, root / poster, cell)
                     else:
-                        deck.add_figure(slide, src, cell, cache)
+                        sized(s["id"], deck.add_figure(slide, src, cell, cache), src)
             elif "animation" in s:
                 if "eqparts" in s:          # an equation strip above the animation, with the slide
                     _, box = deck.add_equation_strip(slide, s["eqparts"], box, cache)
@@ -413,7 +425,7 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                 eq_box = box if eq is None else (box[0], eq.top, box[2], box[1] + box[3] - eq.top)
                 fig = root / s["figure"]
                 if fig.exists():
-                    figpic = deck.add_figure(slide, fig, box, cache)
+                    figpic = sized(s["id"], deck.add_figure(slide, fig, box, cache), fig)
                     deck.set_alt(figpic, alt)
                     if eq is not None and s.get("equation_x") is not None:
                         x = figpic.left + s["equation_x"] * figpic.width - eq.width / 2
@@ -432,7 +444,7 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                     elif kind == "dim":
                         shapes = [deck.veil(slide, [eps[i] for i in run]) for run in _runs_of(b)]
                     elif (root / b).exists():
-                        shapes = [deck.add_figure(slide, root / b, box, cache)]
+                        shapes = [sized(s["id"], deck.add_figure(slide, root / b, box, cache), root / b)]
                     else:
                         missing.append((s["id"], b))
                         continue
@@ -445,7 +457,8 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
                 for row, row_boxes in zip(s["grid"], cells):
                     for path, cell in zip(row, row_boxes):
                         if (root / path).exists():
-                            deck.set_alt(deck.add_figure(slide, root / path, cell, cache), alt)
+                            deck.set_alt(sized(s["id"], deck.add_figure(slide, root / path, cell, cache),
+                                               root / path), alt)
                         else:
                             missing.append((s["id"], path))
             elif "table" in s:
@@ -481,7 +494,7 @@ def build(outline: Path, out: Path | None = None, *, theme: deck.Theme | None = 
     n_main = sum(s["id"].startswith("S") for s in slides)
     return Report(out=out, main=n_main, backup=len(slides) - n_main, missing=missing,
                   drafts=[s["id"] for s in slides if "[DRAFT]" in "\n".join(s["notes"])], stacked=stacked,
-                  near_wrap=near, minutes=minutes, cite_failed=cite_failed,
+                  near_wrap=near, minutes=minutes, cite_failed=cite_failed, small=small, unsized=unsized,
                   timing=[(s["id"], len("\n".join(s["notes"]).split()) / WPM * 60) for s in slides],
                   unmeasured_fonts=[f for f in dict.fromkeys((theme.heading_font, theme.font)) if f != "Calibri"])
 
@@ -586,6 +599,11 @@ def main(argv=None) -> int:
     for sid, text, ratio in r.near_wrap:
         print(f"  NEAR-WRAP {sid}: {text[:60]!r} is {abs(ratio - 1) * 100:.1f}% from wrapping"
               " -- renders can disagree with PowerPoint here; shorten it or check in PowerPoint")
+    for sid, m in r.small:
+        print(f"  SMALL {sid}: {m} -- redraw it for its slot (figlib.slot) or give it more room")
+    if r.unsized:
+        print(f"  SIZE? no readable type size: {', '.join(f'{sid} {f}' for sid, f in r.unsized)}"
+              " (text drawn as outlines; save matplotlib figures with figlib.slot.save to record it)")
     for face in r.unmeasured_fonts:
         print(f"  FONT {face}: wrap checks (NEAR-WRAP, reveal stacking, table fit) measure in Carlito, i.e."
               f" Calibri's metrics, so they are unverified for {face}")

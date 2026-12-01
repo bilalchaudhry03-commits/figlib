@@ -389,3 +389,19 @@ def test_cite_line_with_credit_and_failures(tmp_path, monkeypatch, capsys):
                                                           ("S02", "10.1/down2")]
     assert "10.1/down2" not in calls                                        # offline after the first failure
     assert next(sh for sh in s2.shapes if sh.name == "figlib-credit").text_frame.text == "10.1/down1; 10.1/down2"
+
+
+def test_build_reports_figure_type_too_small_as_placed(tmp_path):
+    (tmp_path / "assets").mkdir()
+    small = ('<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="700" viewBox="0 0 1600 700">'
+             '<text x="10" y="50" font-size="11">tiny</text></svg>')
+    big = small.replace('font-size="11"', 'font-size="40"')
+    outl = ('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><path d="M0 0h10v10z"/></svg>')
+    for name, text in (("small.svg", small), ("big.svg", big), ("paths.svg", outl)):
+        (tmp_path / "assets" / name).write_text(text, encoding="utf-8")
+    md = tmp_path / "talk.md"
+    md.write_text("---\nroot: assets\n---\n### S01 · A\nfigure: small.svg\n### S02 · B\nfigure: big.svg\n"
+                  "### S03 · C\nfigure: paths.svg\n", encoding="utf-8")
+    r = outline.build(md)
+    assert [sid for sid, _ in r.small] == ["S01"] and "small.svg" in r.small[0][1]
+    assert r.unsized == [("S03", "paths.svg")]
