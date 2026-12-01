@@ -126,6 +126,7 @@ def _hand_built(path, svg):
     s = prs.slides.add_slide(prs.slide_layouts[5])                   # title only
     s.shapes.title.text = "A figure"
     big = s.shapes.add_picture(str(svg), Inches(1), Inches(2), Inches(6), Inches(3))
+    big.crop_left = 0.25                                                    # PowerPoint's crop tool
     s.shapes.add_picture(str(svg), Inches(8), Inches(2), Inches(1), Inches(0.5))
     s.shapes.add_table(2, 2, Inches(8), Inches(4), Inches(3), Inches(1)).table.cell(0, 0).text = "k"
     tb = s.shapes.add_textbox(Inches(1), Inches(5.2), Inches(6), Inches(0.5))
@@ -146,11 +147,11 @@ def test_hand_built_deck_lists_what_it_cannot_place(tmp_path):
     assert "### S02 · Two results\n- first\n- a detail\nnotes:\nSay why." in text
     assert "### S03 · A figure\nfigure: figs/s03_1.png" in text
     what = [w for sid, w in r.unplaced if sid == "S03"]
-    assert len(what) == 3 and what[0].startswith("table 2x2") and "not in the figure's box" in what[1] \
-        and what[2].startswith("text ") and "a caption" in what[2]
+    assert len(what) == 4 and what[0].startswith("table 2x2") and "was cropped" in what[1] \
+        and "not in the figure's box" in what[2] and what[3].startswith("text ") and "a caption" in what[3]
     # the parser must read the outline as if the `> unplaced:` lines weren't there
     bare = "\n".join(ln for ln in text.splitlines() if not ln.startswith("> unplaced"))
-    assert text.count("\n> unplaced:") == 3 and outline.parse(text) == outline.parse(bare)
+    assert text.count("\n> unplaced:") == 4 and outline.parse(text) == outline.parse(bare)
     assert outline.build(r.outline).missing == []
 
 

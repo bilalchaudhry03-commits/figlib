@@ -357,6 +357,9 @@ def _read_slide(slide, i, sid, prs, media, logos):
         rel = media.write(got[0], f"{sid.lower()}_{n}", got[1])
         if got[1] not in BUILDABLE:
             unplaced.append(f"{rel} is {got[1].upper()}: convert it to SVG or PNG before building")
+        crop = sh._element.find(".//" + qn("a:srcRect"))
+        if crop is not None and any(int(crop.get(k, 0)) for k in "ltrb"):
+            unplaced.append(f"{rel} was cropped in PowerPoint; this is the whole image: crop the file")
         return rel
 
     if movies:
