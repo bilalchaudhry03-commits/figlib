@@ -219,3 +219,122 @@ def test_render_selected_slides_keeps_deck_numbers(tmp_path, monkeypatch):
     assert [p.name for p in part.pngs] == ["slide-02.png"] and part.slides == [2] and part.stacked == [2]
     assert part.contact.name == "contact_slides-2.png" and part.pdf.name == "talk_slides-2.pdf"
     assert (full.contact.parent / "slide-01.png").exists()            # the rest of the full render stays
+
+
+THREE = """### S01 · First
+- alpha
+notes:
+say one
+
+### S02 · Second
+- beta
+
+### S03 · Third
+- gamma
+"""
+
+
+def _build(tmp_path, text, name):
+    (tmp_path / f"{name}.md").write_text(text, encoding="utf-8")
+    return outline.build(tmp_path / f"{name}.md").out
+
+
+def test_changed_slides_follow_deck_diff(tmp_path):
+    a = _build(tmp_path, THREE, "a")
+    assert render.changed_slides(a, _build(tmp_path, THREE, "same")) == []          # a rebuild is byte-stable
+    assert render.changed_slides(a, _build(tmp_path, THREE.replace("say one", "say two"), "notes")) == []
+    assert render.changed_slides(a, _build(tmp_path, THREE.replace("- beta", "- beta two"), "text")) == [2]
+    assert render.changed_slides(a, _build(tmp_path, THREE.replace("· Third", "· Third, retitled"), "title")) == [3]
+    added = THREE.replace("### S02", "### S09 · Inserted\n- new\n\n### S02")
+    assert render.changed_slides(a, _build(tmp_path, added, "added")) == [2, 3, 4]   # later slides renumbered
+    dropped = THREE.replace("### S02 · Second\n- beta\n", "")
+    assert render.changed_slides(a, _build(tmp_path, dropped, "dropped")) == [2]
+
+
+def _fake_engine(monkeypatch, calls):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+    from pptx import Presentation
+    monkeypatch.setattr(render, "pick_engine", lambda soffice=None: "powerpoint")
+
+    def fake_pdf(deck):                     # one page per slide left in the copy
+        n = len(Presentation(deck).slides)
+        calls.append(n)
+        with PdfPages(deck.with_suffix(".pdf")) as pdf:
+            for _ in range(n):
+                fig = plt.figure(figsize=(4, 2.25))
+                pdf.savefig(fig)
+                plt.close(fig)
+        return deck.with_suffix(".pdf")
+    monkeypatch.setattr(render, "_pdf_powerpoint", fake_pdf)
+
+
+def test_render_changed_since_renders_only_what_changed(tmp_path, monkeypatch):
+    pytest.importorskip("pypdfium2")
+    calls = []
+    _fake_engine(monkeypatch, calls)
+    md = tmp_path / "talk.md"
+    md.write_text(THREE, encoding="utf-8")
+    deck_path = outline.build(md).out
+    out = tmp_path / "talk_render"
+    kept = out / render.RENDERED
+    r = render.render(deck_path, changed_since=True)                  # nothing rendered here yet: everything
+    assert r.slides == [1, 2, 3] and "no previous deck" in r.note and calls == [3] and kept.exists()
+
+    outline.build(md)                                                 # rebuilt twice, unchanged
+    outline.build(md)
+    calls.clear()
+    r = render.render(deck_path, changed_since=True)
+    assert r.pngs == [] and r.pdf is None and calls == [] and "nothing rendered" in r.note
+    assert r.skipped == [1, 2, 3]
+    assert render.main([str(deck_path), "--changed-since"]) == 0 and calls == []
+
+    md.write_text(THREE.replace("- beta", "- beta two"), encoding="utf-8")
+    outline.build(md)
+    md.write_text(THREE.replace("- beta", "- beta two").replace("- gamma", "- gamma two"), encoding="utf-8")
+    outline.build(md)                                                 # two builds between renders
+    r = render.render(deck_path, changed_since=True)
+    assert [p.name for p in r.pngs] == ["slide-02.png", "slide-03.png"] and r.skipped == [1] and calls == [2]
+    assert render.render(deck_path, changed_since=True).pngs == []   # the copy moved on with the render
+
+    md.write_text(THREE.replace("### S02 · Second\n- beta\n", ""), encoding="utf-8")
+    outline.build(md)                                                 # slide 2 deleted: 3 becomes 2
+    r = render.render(deck_path, changed_since=True)
+    assert r.slides == [2] and not (out / "slide-03.png").exists()    # the old last slide's PNG is gone
+
+    (out / "slide-01.png").unlink()                                   # no earlier render of slide 1
+    r = render.render(deck_path, changed_since=True)
+    assert r.slides == [1] and r.skipped == [2] and "no earlier render" in r.note
+
+    prev = tmp_path / "prev.pptx"                                     # an explicit earlier build still works
+    import shutil
+    shutil.copy(deck_path, prev)
+    md.write_text(THREE.replace("### S02 · Second\n- beta\n", "").replace("- alpha", "- alpha two"), encoding="utf-8")
+    outline.build(md)
+    assert render.render(deck_path, changed_since=prev).slides == [1]
+    with pytest.raises(ValueError, match="not both"):
+        render.render(deck_path, slides=[1], changed_since=True)
+
+
+def test_slides_render_leaves_the_kept_deck_and_rebuilds_the_contact_sheet(tmp_path, monkeypatch):
+    pytest.importorskip("pypdfium2")
+    from PIL import Image
+    calls = []
+    _fake_engine(monkeypatch, calls)
+    md = tmp_path / "talk.md"
+    md.write_text(THREE, encoding="utf-8")
+    deck_path = outline.build(md).out
+    full = render.render(deck_path)
+    kept = full.contact.parent / render.RENDERED
+    assert full.sheet is None and kept.exists()
+    before = kept.stat().st_mtime_ns
+    one_row = Image.open(full.contact).size
+    md.write_text(THREE.replace("- beta", "- beta two"), encoding="utf-8")
+    outline.build(md)
+    part = render.render(deck_path, slides=[2])
+    assert part.contact.name == "contact_slides-2.png" and part.sheet.name == "contact.png"
+    assert Image.open(part.sheet).size == one_row                      # all three slides, not just slide 2
+    assert kept.stat().st_mtime_ns == before                          # slides 1 and 3 weren't checked
+    assert render.render(deck_path, changed_since=True).slides == [2]   # against the last full render: again
